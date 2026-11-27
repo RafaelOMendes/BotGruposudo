@@ -1917,8 +1917,38 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     }
   }
 
+  /**
+   * Números atendidos pelo BotEditorVideo (mesmo WhatsApp). Os "exclusivos" são só do editor; os
+   * "compartilhados" usam os dois bots, e o roteador.mjs do editor decide quem responde cada mensagem.
+   */
+  function contatosDoEditor() {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(DIR, '..', 'BotEditorVideo', 'config.json'), 'utf8'));
+      const finais = (l) => (l || []).map((n) => String(n).replace(/\D/g, '').slice(-8)).filter((n) => n.length === 8);
+      const compartilhados = finais(cfg.compartilhados);
+      return { exclusivos: finais(cfg.contatos).filter((n) => !compartilhados.includes(n)), compartilhados };
+    } catch { return { exclusivos: [], compartilhados: [] }; }
+  }
+  let roteador = null; // o mesmo roteador.mjs que o editor usa: os dois decidem igual
+  async function ehDoEditor(m, numero) {
+    roteador ||= await import(new URL('../BotEditorVideo/roteador.mjs', `file:///${DIR.replace(/\\/g, '/')}/`).href)
+      .catch((e) => { log('Roteador do editor indisponível:', e.message); return null; });
+    if (!roteador) return false; // sem o editor: este bot responde tudo
+    return roteador.decidir(m.message, roteador.lerEstado(numero)) === 'editor';
+  }
+
   async function responderPrivado(m) {
     const chat = m.key.remoteJid;
+    const { exclusivos, compartilhados } = contatosDoEditor();
+    if (exclusivos.length || compartilhados.length) {
+      const ids = [];
+      for (const i of [chat, m.key.remoteJidAlt].filter(Boolean)) ids.push(...(await idsDaPessoa(i, null)));
+      const fones = ids.filter((i) => i.endsWith('@s.whatsapp.net')).map(digitos);
+      if (fones.some((f) => exclusivos.some((n) => f.endsWith(n)))) return;
+      // Usa os dois bots: vídeo/edição é do editor, o resto segue aqui.
+      const comp = compartilhados.find((n) => fones.some((f) => f.endsWith(n)));
+      if (comp && (await ehDoEditor(m, comp))) return;
+    }
     const texto = resumo(conteudo(m)).trim();
     if (!texto) return; // reação, aviso do sistema, enquete...
     jaRespondidas.add(m.key.id);
