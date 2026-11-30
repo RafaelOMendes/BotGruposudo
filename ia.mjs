@@ -188,7 +188,8 @@ const SOBRE_O_BOT = `SOBRE O BOT (pode contar quando o Rafa pedir):
   avisos de entregas lendo o calendário do Moodle e o Google Classroom (API oficial), busca nos materiais das aulas.
 - Banimento com julgamento: pedido de ban de quem não é o Rafa abre um julgamento (5 min para o julgado se
   defender no grupo ou no privado, sozinho ou com um defensor); no fim o Claude (Sonnet) dá o veredito e o bot
-  bane (no máximo 30 min, com contestação depois) ou absolve. Pedido do Rafa bane direto.
+  bane (no máximo 30 min, com contestação depois) ou absolve. Pedido do Rafa bane direto. Só o Rafa pode
+  cancelar um julgamento aberto (acaba sem veredito, ninguém é banido).
 - Modo dono: o que o Rafa pedir e o bot não souber, o Claude Code (Opus) programa no código, o bot confere,
   faz commit/push no GitHub, reinicia e executa o pedido.`;
 
@@ -357,6 +358,18 @@ const SCHEMA_JULGAMENTO = {
   additionalProperties: false,
 };
 
+const SCHEMA_CANCELAR_JULGAMENTO = {
+  type: 'object',
+  description: 'SÓ o Rafa (dono do bot): cancelar um julgamento aberto, sem veredito; fazer=false se não pediram',
+  properties: {
+    fazer: { type: 'boolean' },
+    julgamento_id: { type: 'string', description: 'id do julgamento (da lista "Julgamentos abertos"); senão ""' },
+    nome: { type: 'string', description: 'nome do julgado, se não souber o id; senão ""' },
+  },
+  required: ['fazer', 'julgamento_id', 'nome'],
+  additionalProperties: false,
+};
+
 const SCHEMA_CONTESTACAO = {
   type: 'object',
   description: 'contestação de um banimento ativo (fazer=false se ninguém contestou)',
@@ -421,6 +434,7 @@ const SCHEMA_MENCAO = {
     },
     contestacao: SCHEMA_CONTESTACAO,
     julgamento: SCHEMA_JULGAMENTO,
+    cancelar_julgamento: SCHEMA_CANCELAR_JULGAMENTO,
     cancelar_agendadas: {
       type: 'array',
       description: 'ids dos agendamentos pendentes para CANCELAR (da lista "Agendamentos pendentes"); [] se não pediram',
@@ -492,7 +506,7 @@ const SCHEMA_MENCAO = {
     'acao', 'texto', 'regra_descricao', 'regra_remetente', 'regra_tipo_mensagem', 'regra_texto_modo',
     'regra_texto_valor', 'regra_acao_tipo', 'regra_acao_conteudo', 'regra_so_figurinha_citada', 'regra_apagar_id', 'regra_modelo', 'anexos',
     'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'admin', 'enquete', 'agendadas',
-    'cancelar_agendadas', 'implementar', 'contestacao', 'julgamento',
+    'cancelar_agendadas', 'implementar', 'contestacao', 'julgamento', 'cancelar_julgamento',
   ],
   additionalProperties: false,
 };
@@ -624,6 +638,13 @@ caso admin.acao = "nenhuma" e agendadas = []. NINGUÉM decide o julgamento antes
 o bot dá o veredito sozinho quando o prazo acaba e avisa o grupo. Pedir o ban de novo de quem já está sendo
 julgado não abre outro. Sem fala de julgamento: julgamento = { fazer: false, julgamento_id: "", argumento: "",
 defensor: "" }.
+CANCELAR JULGAMENTO: se o RAFA pedir para cancelar, desfazer, tirar ou parar um julgamento aberto ("cancela o
+julgamento do Nicolas", "desimplemente o julgamento", "tira esse julgamento"), preencha cancelar_julgamento
+(fazer = true, julgamento_id da lista "Julgamentos abertos" e/ou nome = o julgado). O bot encerra sem veredito,
+não bane nem remove ninguém e avisa o grupo; o "texto" fica curto (ex: "Cancelando o julgamento."). Nesse caso
+admin.acao = "nenhuma", agendadas = [] e julgamento.fazer = false. Pedido de outra pessoa para cancelar
+julgamento: preencha igual (o bot recusa sozinho). Sem pedido: cancelar_julgamento = { fazer: false,
+julgamento_id: "", nome: "" }.
 CONTESTAÇÃO: se alguém contestar um banimento ativo ("contesto o banimento do Nicolas, ele não fez nada", "foi
 injusto, volta ele", ou respondendo a mensagem de remoção com um argumento), preencha "contestacao" (fazer = true,
 banimento_id da lista, motivo = o argumento com as palavras da pessoa, ou "" se ela não deu nenhum). VOCÊ é o

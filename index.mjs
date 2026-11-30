@@ -987,9 +987,23 @@ async function iniciar() {
           }
         }
 
+        // Cancelar um julgamento aberto (só o dono do bot): acaba sem veredito, ninguém é banido nem removido.
+        let cancelouJulg = false;
+        if (v.acao === 'responder' && v.cancelar_julgamento?.fazer) {
+          cancelouJulg = true;
+          if (!dono) {
+            log(`Julgamento: ${autor} pediu para cancelar, mas só o dono pode.`);
+            resposta = 'Só o Rafa pode cancelar julgamento.';
+          } else {
+            const r = cancelarJulgamento(v.cancelar_julgamento, { jid, autor });
+            resposta = r.texto;
+            if (r.ok) servico = 'Julgamento';
+          }
+        }
+
         // Ban pedido por quem não é o dono do bot: não remove na hora, abre um julgamento (o veredito sai no prazo).
         // A volta com tempo pedida junto ("bane por 10 min") fica guardada no julgamento para a hora da condenação.
-        const julgar = v.acao === 'responder' && v.admin?.acao === 'remover' && !dono && !v.contestacao?.fazer;
+        const julgar = v.acao === 'responder' && v.admin?.acao === 'remover' && !dono && !v.contestacao?.fazer && !cancelouJulg;
         if (julgar && !v.julgamento?.fazer) {
           try {
             const voltas = (v.agendadas || []).filter((x) => x.admin?.acao === 'adicionar');
@@ -1008,7 +1022,7 @@ async function iniciar() {
 
         // Função de admin (remover, adicionar, promover, nome, link...): só confirma depois de conseguir.
         // (Na contestação quem adiciona é ela: não executa um "adicionar" repetido.)
-        if (v.acao === 'responder' && v.admin?.acao && v.admin.acao !== 'nenhuma' && !v.contestacao?.fazer && !julgar) {
+        if (v.acao === 'responder' && v.admin?.acao && v.admin.acao !== 'nenhuma' && !v.contestacao?.fazer && !julgar && !cancelouJulg) {
           try {
             const r = await executarAdmin(v.admin, { jid, ctx, imagens, outrosMarcados, pedidoPor: autor });
             log(`Admin: ${v.admin.acao}${v.admin.pessoas?.length ? ` (${v.admin.pessoas.join(', ')})` : ''} pedido por ${autor}: feito (${r.detalhe}).`);
@@ -1763,7 +1777,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
    */
   async function falarNoJulgamento(f, { jid = null, idsAutor, autor, onde }) {
     const abertos = julgAbertos(jid);
-    const j = abertos.find((x) => x.id === String(f.julgamento_id || '').trim()) || (abertos.length === 1 ? abertos[0] : null);
+    const j = abertos.find((x) => x.id === String(f.julgamento_id || '').trim()) || (!id && !nome && abertos.length === 1 ? abertos[0] : null);
     if (!j) return {};
     const papel = papelNoJulgamento(j, idsAutor);
     const argumento = String(f.argumento || '').trim();
@@ -1795,6 +1809,25 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     return { texto: argumento ? `Anotado ${lado}. Veredito às ${horaBR(j.prazo)}.` : '', avisoGrupo, j };
   }
 
+  /**
+   * Cancela um julgamento aberto (pedido do dono do bot): acha pelo id ou pelo nome do julgado e fecha sem
+   * veredito. Não remove nem bane ninguém e não mexe nos banimentos que já existem. Devolve { ok, texto }.
+   */
+  function cancelarJulgamento(c, { jid, autor }) {
+    const id = String(c.julgamento_id || '').trim().toLowerCase();
+    const nome = normalizar(c.nome);
+    const doNome = (j) => !!nome && normalizar(j.nome).includes(nome);
+    const abertos = julgAbertos(jid);
+    const j = abertos.find((x) => x.id === id) || abertos.find(doNome) || (!id && !nome && abertos.length === 1 ? abertos[0] : null);
+    if (!j) {
+      const ja = [...julgamentos].reverse().find((x) => x.jid === jid && (x.id === id || doNome(x)));
+      if (ja) return { ok: false, texto: `O julgamento de ${ja.nome} já tinha terminado (${ja.status}).` };
+      return { ok: false, texto: abertos.length ? 'Não achei esse julgamento entre os abertos.' : 'Não tem julgamento aberto agora.' };
+    }
+    fecharJulgamento(j, 'cancelado', `cancelado por ${autor}`);
+    return { ok: true, texto: `Julgamento de ${j.nome} cancelado: ninguém vai ser banido.` };
+  }
+
   /** Prazo acabou: o Claude julga e o bot cumpre (remove ou não) e avisa o grupo numa frase. */
   const decidindo = new Set();
   async function darVeredito(j) {
@@ -1821,6 +1854,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
         if (j.tentativas < 3) { j.prazo = Date.now() + 60e3; salvarJulg(); return; }
         v = { banir: false, frase: `Absolvido: não consegui julgar, ${j.nome} fica.`, motivo: 'sem veredito do Claude' };
       }
+      // Cancelado enquanto o Claude julgava: não cumpre o veredito.
+      if (j.status !== 'aberto') { log(`Julgamento ${j.id}: ${j.status} durante o veredito; nada feito.`); return; }
       const frase = String(v.frase || '').trim().replace(/\s+/g, ' ');
       if (!v.banir) {
         fecharJulgamento(j, 'absolvido', v.motivo);
