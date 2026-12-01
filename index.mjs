@@ -1972,6 +1972,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     return roteador.decidir(m.message, roteador.lerEstado(numero)) === 'editor';
   }
 
+  /** A pessoa (por qualquer id: LID ou número) está no Gruposudo, ou foi tirada dele e tem ban/julgamento aberto. */
+  async function doGruposudo(idsChat) {
+    const ids = new Set();
+    for (const i of idsChat) for (const x of await idsDaPessoa(i, null)) ids.add(digitos(x));
+    const grupos = await sock.groupFetchAllParticipating().catch(() => ({}));
+    const grupo = Object.values(grupos).find((g) => normalizar(g.subject) === normalizar(CONFIG.grupo));
+    if (grupo && (grupo.participants || []).some((p) => [p.id, p.lid, p.phoneNumber].filter(Boolean)
+      .some((i) => ids.has(digitos(jidNormalizedUser(i)))))) return true;
+    if (await banDoPrivado(idsChat)) return true;
+    return julgAbertos().some((j) => papelNoJulgamento(j, [...ids]) !== 'outro membro');
+  }
+
   async function responderPrivado(m) {
     const chat = m.key.remoteJid;
     const { exclusivos, compartilhados } = contatosDoEditor();
@@ -1986,6 +1998,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     }
     const texto = resumo(conteudo(m)).trim();
     if (!texto) return; // reação, aviso do sistema, enquete...
+    // Só gente do Gruposudo: quem está no grupo agora, ou foi tirado e tem banimento/julgamento aberto.
+    // O WhatsApp é de uma pessoa: o resto dos contatos dela nunca recebe resposta do bot.
+    if (!(await doGruposudo([chat, m.key.remoteJidAlt].filter(Boolean)))) {
+      log(`Privado de ${m.pushName || digitos(chat)}: não é do ${CONFIG.grupo}, não respondo.`);
+      return;
+    }
     jaRespondidas.add(m.key.id);
     const autor = m.pushName || nomeDaPessoa(chat, m.key.remoteJidAlt) || digitos(chat);
     lembrarPrivado(chat, autor, texto);
@@ -2836,6 +2854,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
         if (idade > CONFIG.idadeMaxSeg) continue;
 
         const meta = await metadadosGrupo(jid);
+        // Só o Gruposudo: em qualquer outro grupo o bot não responde nem age.
+        if (normalizar(meta.subject) !== normalizar(CONFIG.grupo)) continue;
 
         if (CONFIG.mencao.ativo && ia && meMarcaram(m)) {
           await responderMarcacao(m, jid, meta);
@@ -2847,7 +2867,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
         if (baixarLinks(m, jid)) continue;
         if (await aplicarRegras(m, jid, meta)) continue;
 
-        if (normalizar(meta.subject) !== normalizar(CONFIG.grupo)) continue;
         await responderInterrogacao(m, jid);
         await responderFigurinha(m, jid);
       } catch (err) {
@@ -2925,8 +2944,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       log(`A mensagem editada de ${nome} já foi (ou está sendo) respondida.`);
       return;
     }
+    const meta = await metadadosGrupo(jid);
+    if (normalizar(meta.subject) !== normalizar(CONFIG.grupo)) return; // só o Gruposudo
     registrar(jid, nome, resumo(conteudo(m)));
-    await responderMarcacao(m, jid, await metadadosGrupo(jid));
+    await responderMarcacao(m, jid, meta);
   }
 
   sock.ev.on('messages.update', async (updates) => {
