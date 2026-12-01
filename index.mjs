@@ -552,6 +552,45 @@ async function iniciar() {
     }
     return meta;
   }
+  // ---------- só o Gruposudo ----------
+  // O WhatsApp é de uma pessoa: o bot só ESCUTA o Gruposudo e o privado de quem está nele. Qualquer outro
+  // grupo ou contato é descartado na entrada (nem guarda, nem registra, nem loga o conteúdo).
+  const gruposudo = { jid: null, membros: new Set() }; // membros = dígitos de todo id (LID e número)
+  async function atualizarGruposudo() {
+    const grupos = await sock.groupFetchAllParticipating().catch(() => null);
+    if (!grupos) return;
+    const g = Object.values(grupos).find((x) => normalizar(x.subject) === normalizar(CONFIG.grupo));
+    if (!g) { log(`Grupo "${CONFIG.grupo}" não encontrado: o bot fica surdo até achar.`); return; }
+    const membros = new Set();
+    for (const p of g.participants || []) {
+      for (const i of [p.id, p.lid, p.phoneNumber].filter(Boolean)) membros.add(digitos(jidNormalizedUser(i)));
+      const mapa = sock.signalRepository?.lidMapping;
+      const lid = [p.id, p.lid].find((i) => i?.endsWith('@lid'));
+      const pn = [p.id, p.phoneNumber].find((i) => i?.endsWith('@s.whatsapp.net'));
+      if (lid && !pn) { const x = await mapa?.getPNForLID?.(lid).catch(() => null); if (x) membros.add(digitos(jidNormalizedUser(x))); }
+      if (pn && !lid) { const x = await mapa?.getLIDForPN?.(pn).catch(() => null); if (x) membros.add(digitos(jidNormalizedUser(x))); }
+    }
+    const novo = gruposudo.jid !== g.id;
+    gruposudo.jid = g.id;
+    gruposudo.membros = membros;
+    if (novo) {
+      // Limpa o que ficou guardado de outros grupos/contatos antes desta regra.
+      let fora = 0;
+      for (const [id, v] of mensagensGuardadas) if (v?.key?.remoteJid && v.key.remoteJid !== g.id) { mensagensGuardadas.delete(id); fora++; }
+      if (fora) { salvarMensagens(); log(`Só o ${CONFIG.grupo}: apaguei ${fora} mensagem(ns) guardada(s) de outras conversas.`); }
+    }
+  }
+  const ehGruposudo = (jid) => !!jid && jid === gruposudo.jid;
+  const membroDoGruposudo = (...ids) => ids.filter(Boolean).some((i) => gruposudo.membros.has(digitos(jidNormalizedUser(i))));
+  /** Conversa que o bot pode escutar: o Gruposudo, ou o privado de um membro (ou de quem foi tirado e tem ban/julgamento). */
+  async function podeEscutar(m) {
+    const jid = m?.key?.remoteJid || '';
+    if (isJidGroup(jid)) return ehGruposudo(jid);
+    if (!ehPrivado(jid)) return false;
+    if (membroDoGruposudo(jid, m.key.remoteJidAlt)) return true;
+    return !!(await doGruposudo([jid, m.key.remoteJidAlt].filter(Boolean)));
+  }
+
   // ---------- histórico retroativo ----------
   // O WhatsApp manda o histórico completo das conversas quando o aparelho é conectado (QR escaneado).
   // Tudo o que vier de grupo é salvo junto com as mensagens recentes: vira contexto e fio de respostas.
@@ -562,6 +601,7 @@ async function iniciar() {
     const grupos = await sock.groupFetchAllParticipating().catch(() => ({}));
     let ligados = 0;
     for (const meta of Object.values(grupos)) {
+      if (!ehGruposudo(meta.id)) continue;
       for (const p of meta.participants || []) {
         const ids = [p.id, p.phoneNumber, p.lid].filter(Boolean);
         if (!ids.some((i) => i.endsWith('@s.whatsapp.net'))) {
@@ -577,15 +617,17 @@ async function iniciar() {
   }
 
   let historicoRecebido = 0;
-  sock.ev.on('messaging-history.set', ({ messages = [], contacts = [], syncType, progress }) => {
+  sock.ev.on('messaging-history.set', async ({ messages = [], contacts = [], syncType, progress }) => {
+    if (!gruposudo.jid) await atualizarGruposudo().catch(() => {});
     for (const c of contacts) {
+      if (!membroDoGruposudo(c.id, c.lid)) continue; // contato de fora: nem o nome
       const nome = c.notify || c.name || c.verifiedName;
       lembrarNome(c.id, nome);
       lembrarNome(c.lid, nome);
     }
     let salvas = 0;
     for (const msg of messages) {
-      if (!msg?.message || !isJidGroup(msg.key?.remoteJid || '')) continue;
+      if (!msg?.message || !ehGruposudo(msg.key?.remoteJid)) continue;
       guardarMensagem(msg, msg.pushName);
       salvas++;
     }
@@ -596,9 +638,15 @@ async function iniciar() {
     ligarNomesDosGrupos().catch(() => {});
   });
 
-  sock.ev.on('groups.update', (updates) => updates.forEach((u) => groupCache.del(u.id)));
+  sock.ev.on('groups.update', (updates) => {
+    updates.forEach((u) => groupCache.del(u.id));
+    // Renomearam algum grupo: confere de novo qual é o Gruposudo.
+    if (updates.some((u) => u.subject !== undefined)) atualizarGruposudo().catch(() => {});
+  });
   sock.ev.on('group-participants.update', (u) => {
     groupCache.del(u.id);
+    if (!ehGruposudo(u.id)) return;
+    atualizarGruposudo().catch(() => {}); // entrou/saiu gente: a lista de quem o bot escuta muda
     // Hora em que a pessoa voltou (adicionada ou pelo link): o "histórico da última remoção" vai até aqui.
     if (u.action === 'add') {
       for (const p of u.participants || []) {
@@ -638,6 +686,7 @@ async function iniciar() {
     if (connection === 'open') {
       conectado = true;
       fecharQr();
+      atualizarGruposudo().catch((e) => log('Gruposudo: erro ao ler o grupo', e.message));
       log(`Bot pronto. Ouvindo "?" de ${CONFIG.remetente} em ${CONFIG.grupo}.`);
       for (const [tipo, r] of Object.entries(respostas)) if (!r.buffer) log(`Figurinha de resposta não encontrada em ${r.arquivo}; resposta a ${tipo} desligada.`);
       log(`Figurinhas de ${CONFIG.figurinha.remetente}: ${ia ? 'IA decide se é non-sense' : `claude CLI não encontrado, responde com chance ${CONFIG.figurinha.chanceSemIA}`}.`);
@@ -1979,10 +2028,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
   async function doGruposudo(idsChat) {
     const ids = new Set();
     for (const i of idsChat) for (const x of await idsDaPessoa(i, null)) ids.add(digitos(x));
-    const grupos = await sock.groupFetchAllParticipating().catch(() => ({}));
-    const grupo = Object.values(grupos).find((g) => normalizar(g.subject) === normalizar(CONFIG.grupo));
-    if (grupo && (grupo.participants || []).some((p) => [p.id, p.lid, p.phoneNumber].filter(Boolean)
-      .some((i) => ids.has(digitos(jidNormalizedUser(i)))))) return { membro: grupo };
+    if ([...ids].some((d) => gruposudo.membros.has(d))) return { membro: { id: gruposudo.jid } };
     if (await banDoPrivado(idsChat)) return true;
     return julgAbertos().some((j) => papelNoJulgamento(j, [...ids]) !== 'outro membro');
   }
@@ -2004,10 +2050,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     // Só gente do Gruposudo: quem está no grupo agora, ou foi tirado e tem banimento/julgamento aberto.
     // O WhatsApp é de uma pessoa: o resto dos contatos dela nunca recebe resposta do bot.
     const quem = await doGruposudo([chat, m.key.remoteJidAlt].filter(Boolean));
-    if (!quem) {
-      log(`Privado de ${m.pushName || digitos(chat)}: não é do ${CONFIG.grupo}, não respondo.`);
-      return;
-    }
+    if (!quem) return; // (a entrada já descarta; aqui é só garantia)
     jaRespondidas.add(m.key.id);
     const autor = m.pushName || nomeDaPessoa(chat, m.key.remoteJidAlt) || digitos(chat);
     lembrarPrivado(chat, autor, texto);
@@ -2832,7 +2875,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     return { hist: historicoDoGrupo(jid, leituraPedida ? CONFIG.mencao.historicoLeitura : CONFIG.mencao.historico, idAtual), leituraPedida };
   }
 
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+  sock.ev.on('messages.upsert', async ({ messages: todas, type }) => {
+    if (!gruposudo.jid) await atualizarGruposudo().catch(() => {});
+    const messages = [];
+    for (const m of todas) if (await podeEscutar(m)) messages.push(m);
+    if (!messages.length) return;
     // Guarda o segredo de cada mensagem: é com ele que se abre uma edição dela depois.
     for (const m of messages) {
       if (!isJidGroup(m.key.remoteJid || '')) continue;
@@ -2936,7 +2983,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
 
   async function tratarEdicao(key, editada, pushName, origem) {
     const jid = key.remoteJid;
-    if (key.fromMe || !isJidGroup(jid) || !CONFIG.mencao.ativo || !ia) return;
+    if (key.fromMe || !ehGruposudo(jid) || !CONFIG.mencao.ativo || !ia) return;
     const autorId = jidNormalizedUser(key.participant || '');
     const nome = pushName || conhecidos.get(jid)?.get(digitos(autorId)) || digitos(autorId);
     // A edição traz só o conteúdo novo (texto, @). A quem a mensagem respondia (e a mídia, se era
