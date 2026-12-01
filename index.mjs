@@ -774,8 +774,10 @@ async function iniciar() {
     }
   }
 
-  async function responderMarcacao(m, jid, meta, { aposImplementar = false } = {}) {
-    const autorId = m.key.participant || jid;
+  // jid = o grupo (contexto, regras, admin); chat = onde a resposta vai (o próprio grupo, ou o privado
+  // de um membro que pediu por lá); privado = a conversa no privado até agora.
+  async function responderMarcacao(m, jid, meta, { aposImplementar = false, chat = jid, privado = null } = {}) {
+    const autorId = m.key.participant || m.key.remoteJid;
     const autor = m.pushName || digitos(autorId);
     const dono = ehDono(m, meta);
     if (!aposImplementar && Date.now() - (ultimaMencao.get(autorId) || 0) < CONFIG.mencao.intervaloSeg * 1000) {
@@ -811,7 +813,7 @@ async function iniciar() {
         : ctx.participant ? `${nomeDaPessoa(ctx.participant) || 'alguém do grupo'} (@${digitos(jidNormalizedUser(ctx.participant))})` : 'alguém do grupo';
       citada = `${quemCitado}: ${semMeuArroba(resumo(q)) || '[mensagem]'}`;
       try {
-        await pegarMidia(q, { key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant }, message: q });
+        await pegarMidia(q, { key: { remoteJid: m.key.remoteJid, id: ctx.stanzaId, participant: ctx.participant }, message: q });
       } catch (e) {
         log('Não deu para baixar a mídia citada:', e.message);
       }
@@ -860,7 +862,7 @@ async function iniciar() {
 
     // 1) Só a pergunta ao Claude entra na fila (uma por vez).
     const decidir = async () => {
-      await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+      await sock.sendPresenceUpdate('composing', chat).catch(() => {});
       // Pergunta sobre trabalho/prova/prazo → consulta Moodle e Classroom e manda a lista junto.
       let entregas = '';
       if (local.entregas?.ativo && PERGUNTA_ENTREGA.test(`${pedido} ${citada}`)) {
@@ -903,7 +905,7 @@ async function iniciar() {
         animacao: animado ? (animado.ext === 'webp' ? 'uma figurinha animada' : animado.gif ? 'um GIF' : 'um vídeo') : '',
         temVideo: temDownloaderDeVideo(), respondeuBot, catalogo: await catalogoParaPrompt(), temGerador: !!geradorOk && temGerador(),
         pessoas: pessoasParaPrompt(jid, meta),
-        dono, aposImplementar,
+        dono, aposImplementar, privado,
       });
     };
 
@@ -920,7 +922,7 @@ async function iniciar() {
       const idsDoAutor = [m.key.participant, m.key.participantAlt].filter(Boolean).map((i) => digitos(jidNormalizedUser(i)));
       // Gerar imagem leva ~1 a 2 min: avisa na hora para ninguém achar que travou.
       const avisarGerando = async () => {
-        guardarEnviada(await sock.sendMessage(jid, { text: marcaServico('Gerando imagem', 'Começou aqui, leva uns 1 a 2 minutos.') }, { quoted: m }));
+        guardarEnviada(await sock.sendMessage(chat, { text: marcaServico('Gerando imagem', 'Começou aqui, leva uns 1 a 2 minutos.') }, { quoted: m }));
       };
       try {
         if (erroClaude) throw erroClaude;
@@ -1151,7 +1153,7 @@ async function iniciar() {
           if (!geradorOk || !temGerador()) resposta = 'O gerador de imagem tá desligado agora.';
           else {
             try {
-              await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+              await sock.sendPresenceUpdate('composing', chat).catch(() => {});
               await avisarGerando();
               const png = await gerarImagem(v.imagem_gerada.prompt, { formato: v.imagem_gerada.formato });
               anexos.push({ url: '', gerada: png });
@@ -1180,11 +1182,11 @@ async function iniciar() {
                 const buffer = await baixar(g);
                 const anim = c2.videoMessage ? { buffer, ext: 'mp4' } : c2.stickerMessage?.isAnimated ? { buffer, ext: 'webp' } : null;
                 const fig = await montarFigurinha({ ...v.figurinha, origem: 'imagem' }, anim ? [] : [buffer], anim);
-                guardarEnviada(await sock.sendMessage(jid, { sticker: fig }, { quoted: g }));
+                guardarEnviada(await sock.sendMessage(chat, { sticker: fig }, { quoted: g }));
                 feitas++;
                 if (v.figurinha.com_audio && anim) {
                   const som = await somDaFigurinha(anim, fig, v.figurinha.audio_segundos).catch((e) => (log(`Áudio de uma das mídias falhou (${e.message}).`), null));
-                  if (som) guardarEnviada(await sock.sendMessage(jid, som, { quoted: g }));
+                  if (som) guardarEnviada(await sock.sendMessage(chat, som, { quoted: g }));
                 }
               } catch (e) {
                 log(`Figurinha de uma das mídias de ${autor} falhou (${e.message}).`);
@@ -1327,7 +1329,7 @@ async function iniciar() {
         audioDaFigurinha = null;
         servico = null;
       } finally {
-        await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+        await sock.sendPresenceUpdate('paused', chat).catch(() => {});
       }
       if (!resposta && !anexos.length && !figurinhaPronta) return;
       // Confirmação de serviço: só o essencial do texto do Claude (o que o bot junta, como erros e
@@ -1348,19 +1350,20 @@ async function iniciar() {
       }
       let ultimaId = null;
       if (!(anexos.length && 'caption' in anexos[0] && anexos[0].caption) && resposta) {
-        ultimaId = guardarEnviada(await sock.sendMessage(jid, { text: resposta, mentions }, { quoted: m }))?.key?.id || ultimaId;
+        ultimaId = guardarEnviada(await sock.sendMessage(chat, { text: resposta, mentions }, { quoted: m }))?.key?.id || ultimaId;
       }
       for (const [i, anexo] of anexos.entries()) {
-        const id = guardarEnviada(await sock.sendMessage(jid, anexo, i === 0 ? { quoted: m } : {}))?.key?.id;
+        const id = guardarEnviada(await sock.sendMessage(chat, anexo, i === 0 ? { quoted: m } : {}))?.key?.id;
         const g = id && mensagensGuardadas.get(id);
         if (g && chavesDosAnexos.has(anexo)) g.chave = chavesDosAnexos.get(anexo); // para não mandar de novo
         ultimaId = id || ultimaId;
       }
-      if (figurinhaPronta) ultimaId = guardarEnviada(await sock.sendMessage(jid, { sticker: figurinhaPronta }, { quoted: m }))?.key?.id || ultimaId;
-      if (audioDaFigurinha) ultimaId = guardarEnviada(await sock.sendMessage(jid, audioDaFigurinha, { quoted: m }))?.key?.id || ultimaId;
-      registrar(jid, 'Bot', resposta || '[anexo]');
-      ultimaRespostaBot.set(jid, { autorId: jidNormalizedUser(autorId), em: Date.now(), n: contadorMsgs.get(jid) || 0, msgId: ultimaId });
-      log(`Respondi ${autor}: "${(resposta || '').slice(0, 80).replace(/\n/g, ' ')}"${anexos.length ? ` + ${anexos.length} anexo(s)` : ''}${figurinhaPronta ? ' + figurinha' : ''}${audioDaFigurinha ? ' + áudio' : ''}`);
+      if (figurinhaPronta) ultimaId = guardarEnviada(await sock.sendMessage(chat, { sticker: figurinhaPronta }, { quoted: m }))?.key?.id || ultimaId;
+      if (audioDaFigurinha) ultimaId = guardarEnviada(await sock.sendMessage(chat, audioDaFigurinha, { quoted: m }))?.key?.id || ultimaId;
+      if (privado) { lembrarPrivado(chat, 'Bot', resposta || '[anexo]'); respostasPrivado.set(chat, [...(respostasPrivado.get(chat) || []), Date.now()]); }
+      if (!privado) registrar(jid, 'Bot', resposta || '[anexo]');
+      if (!privado) ultimaRespostaBot.set(jid, { autorId: jidNormalizedUser(autorId), em: Date.now(), n: contadorMsgs.get(jid) || 0, msgId: ultimaId });
+      log(`Respondi ${privado ? 'no privado ' : ''}${autor}: "${(resposta || '').slice(0, 80).replace(/\n/g, ' ')}"${anexos.length ? ` + ${anexos.length} anexo(s)` : ''}${figurinhaPronta ? ' + figurinha' : ''}${audioDaFigurinha ? ' + áudio' : ''}`);
     };
     const decisao = filaClaude.then(decidir);
     filaClaude = decisao.catch(() => {}); // libera a fila assim que o Claude responde
@@ -1979,7 +1982,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     const grupos = await sock.groupFetchAllParticipating().catch(() => ({}));
     const grupo = Object.values(grupos).find((g) => normalizar(g.subject) === normalizar(CONFIG.grupo));
     if (grupo && (grupo.participants || []).some((p) => [p.id, p.lid, p.phoneNumber].filter(Boolean)
-      .some((i) => ids.has(digitos(jidNormalizedUser(i)))))) return true;
+      .some((i) => ids.has(digitos(jidNormalizedUser(i)))))) return { membro: grupo };
     if (await banDoPrivado(idsChat)) return true;
     return julgAbertos().some((j) => papelNoJulgamento(j, [...ids]) !== 'outro membro');
   }
@@ -2000,7 +2003,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     if (!texto) return; // reação, aviso do sistema, enquete...
     // Só gente do Gruposudo: quem está no grupo agora, ou foi tirado e tem banimento/julgamento aberto.
     // O WhatsApp é de uma pessoa: o resto dos contatos dela nunca recebe resposta do bot.
-    if (!(await doGruposudo([chat, m.key.remoteJidAlt].filter(Boolean)))) {
+    const quem = await doGruposudo([chat, m.key.remoteJidAlt].filter(Boolean));
+    if (!quem) {
       log(`Privado de ${m.pushName || digitos(chat)}: não é do ${CONFIG.grupo}, não respondo.`);
       return;
     }
@@ -2030,6 +2034,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     const julgado = julgs.find((x) => x.papel === 'julgado');
     const julgamentosTxt = julgs.map(({ j, papel, grupo: g }) => `${j.id} | ${g} | ${j.nome} | ${j.pedidoPor} | veredito às ${horaBR(j.prazo)} | ${papel}`).join('\n');
     const conversa = (conversasPrivadas.get(chat) || []).slice(0, -1).map((x) => `[${horaBR(x.em)}] ${x.quem}: ${x.texto}`);
+    // Membro do grupo (sem ban nem julgamento): o bot obedece no privado igual a uma marcação no grupo
+    // (figurinha, meme, download, admin, regra...); a resposta sai no privado.
+    if (quem.membro && !ban && !julgs.length) {
+      log(`Privado de ${autor} (membro do ${CONFIG.grupo}): tratando como pedido ao bot: "${texto.slice(0, 80)}"`);
+      const mm = { ...m, key: { ...m.key, participant: chat, participantAlt: m.key.remoteJidAlt } };
+      const meta = await metadadosGrupo(quem.membro.id);
+      await responderMarcacao(mm, quem.membro.id, meta, { chat, privado: conversa });
+      return;
+    }
     log(`Privado de ${autor}${ban ? ` (banido: ${ban.id}, volta às ${horaBR(voltaDoBan(ban))})` : ''}${julgado ? ` (em julgamento: ${julgado.j.id})` : ''}: "${texto.slice(0, 80)}"`);
     await sock.sendPresenceUpdate('composing', chat).catch(() => {});
     let v;

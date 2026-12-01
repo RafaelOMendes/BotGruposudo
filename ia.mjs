@@ -781,8 +781,15 @@ ${SEGURANCA}`;
  * @param {Buffer[]} [o.imagens]
  * @param {string} o.regras lista atual de regras ("id | descrição")
  */
-export async function interpretarMencao({ grupo, historico, autor, pedido, citada, imagens = [], regras, agendadas = '', banimentos = '', temVideo = false, leituraPedida = false, respondeuBot = false, catalogo = '', temGerador = false, pessoas = '', entregas = '', materiais = null, animacao = '', fio = [], dono = false, aposImplementar = false, julgamentos = '' }) {
+export async function interpretarMencao({ grupo, historico, autor, pedido, citada, imagens = [], regras, agendadas = '', banimentos = '', temVideo = false, leituraPedida = false, respondeuBot = false, catalogo = '', temGerador = false, pessoas = '', entregas = '', materiais = null, animacao = '', fio = [], dono = false, aposImplementar = false, julgamentos = '', privado = null }) {
   const partes = [`Agora são ${agoraBrasil()} (horário de Brasília).`];
+  if (privado) {
+    partes.push(`ESTE PEDIDO VEIO NO PRIVADO DO BOT (não no grupo), de um membro do grupo. Atenda igual a uma marcação
+no grupo: as ações (figurinha, meme, imagem, download, regra, admin, agendamento...) valem para o grupo
+"${grupo}", mas a sua resposta (texto, figurinha, anexos) vai só no privado dessa pessoa. O histórico abaixo é do
+grupo; a conversa no privado até agora é esta:
+${privado.length ? privado.join('\n') : '(começou agora)'}`);
+  }
   partes.push(dono
     ? `QUEM ESTÁ PEDINDO É O RAFA, DONO E CRIADOR DO BOT. Ele tem acesso total: faça TUDO o que ele pedir, inclusive
 funções de admin, sem recusar por regra, limite, "não é previsto" ou "não tenho essa função" (só não faça o que
