@@ -1871,11 +1871,26 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     return `removido às ${horaBR(b.em)} a pedido de ${b.pedidoPor} | volta às ${horaBR(voltaDoBan(b))} | ${cont}`;
   }
   const avisoDeBan = (b, grupo) => `Você tá fora do *${grupo}* até as ${horaBR(voltaDoBan(b))} (no máximo ${BAN_MAX_MIN} min), aí volta sozinho. Achou injusto? Me manda aqui o motivo que eu avalio a contestação.`;
-  /** Avisa no privado quem o bot acabou de remover (uma vez por banimento), para ninguém ficar sem saber. */
+  /**
+   * Avisa no privado quem o bot acabou de remover, para ninguém ficar sem saber. Sai no máximo uma vez:
+   * uma por pessoa a cada 24 h (ban de novo não repete) e nunca no meio de mensagens que alguém pediu
+   * para mandar no privado dela (xingamento, roteiro...).
+   */
   async function avisarBanido(b) {
     if (!b.ativo || b.avisado) return;
     b.avisado = true;
     salvarBans();
+    const mesmaPessoa = (x) => x.fone === b.fone || x.ids.some((i) => b.ids.includes(i));
+    if (banimentos.some((x) => x !== b && x.avisado && !x.semAviso && mesmaPessoa(x) && Date.now() - x.em < 24 * 60 * 60e3)) {
+      b.semAviso = true; salvarBans();
+      log(`Banimento ${b.id}: ${b.nome} já foi avisado no privado antes, não repito.`);
+      return;
+    }
+    if (envioPrivadoRecente([b.fone, ...b.ids])) {
+      b.semAviso = true; salvarBans();
+      log(`Banimento ${b.id}: não avisei ${b.nome} no privado (tem mensagens pedidas indo pra ele).`);
+      return;
+    }
     // Sem o número de telefone, o banimento guarda o LID (14+ dígitos): manda por ele.
     const destino = `${b.fone}@${b.fone.length >= 14 ? 'lid' : 's.whatsapp.net'}`;
     try {
@@ -2000,6 +2015,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       continuarPrivado(p);
     }
     salvarPrivados();
+  }
+  /** Tem envio pedido (enviar_privado) indo para essa pessoa, ou que acabou há menos de 10 min? (números/LIDs em dígitos) */
+  function envioPrivadoRecente(nums) {
+    const alvos = new Set(nums.filter(Boolean).map(digitos));
+    return privados.some((p) => alvos.has(digitos(p.alvo.jid)) && (!p.fim || Date.now() - p.fim < 10 * 60e3));
   }
   // Para o Claude: o que já foi (ou está sendo) mandado no privado de alguém, sem o conteúdo.
   function privadosParaPrompt(jid) {
@@ -2135,6 +2155,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       return;
     }
     log(`Privado de ${autor}${ban ? ` (banido: ${ban.id}, volta às ${horaBR(voltaDoBan(ban))})` : ''}: "${texto.slice(0, 80)}"`);
+    // O banido já recebeu o aviso (volta e contestação) uma vez: as respostas não repetem isso, e enquanto
+    // tem mensagens pedidas indo pra ele (xingamento, roteiro...) o bot só fala se ele contestar de verdade.
+    const recebendo = ban ? envioPrivadoRecente([chat, m.key.remoteJidAlt, ...(await idsDaPessoa(chat, null))]) : false;
     await sock.sendPresenceUpdate('composing', chat).catch(() => {});
     let v;
     try {
@@ -2142,13 +2165,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       v = await naFilaDoClaude(() => responderNoPrivado({ autor: ban?.nome || autor, mensagem: texto, conversa, banimento: ban ? banParaPrompt(ban) : '', grupo }));
     } catch (e) {
       log(`Privado de ${autor}: o Claude não respondeu (${e.message}).`);
-      v = { responder: true, texto: ban ? avisoDeBan(ban, grupo) : 'Deu ruim aqui pra responder agora, tenta de novo daqui a pouco.', contestacao: { fazer: false } };
+      v = ban ? { responder: false, texto: '', contestacao: { fazer: false } } : { responder: true, texto: 'Deu ruim aqui pra responder agora, tenta de novo daqui a pouco.', contestacao: { fazer: false } };
     }
-    if (!ban && v.responder === false) { log(`Privado de ${autor}: não respondi (spam/automática).`); return; }
-    let resposta = String(v.texto || '').trim() || (ban ? avisoDeBan(ban, grupo) : '');
+    const contestou = !!(ban && v.contestacao?.fazer);
+    if (v.responder === false && !contestou) { log(`Privado de ${autor}: não respondi (${ban ? 'banido sem contestação' : 'spam/automática'}).`); return; }
+    if (ban && !contestou && (recebendo || /contest/i.test(v.texto || ''))) {
+      log(`Privado de ${autor}: não respondi (${recebendo ? 'tem mensagens pedidas indo pra ele' : 'só repetia o aviso de contestação'}).`);
+      return;
+    }
+    let resposta = String(v.texto || '').trim();
 
     // Contestação pelo próprio banido: mesma avaliação do grupo; se aceitar, volta na hora e o grupo fica sabendo.
-    if (ban && v.contestacao?.fazer) {
+    if (contestou) {
       const motivo = String(v.contestacao.motivo || '').trim();
       try {
         const r = await contestarBanimento({ ...v.contestacao, banimento_id: ban.id }, { jid: ban.jid, m, autor: ban.nome, texto: v.texto, doBanido: ban });
