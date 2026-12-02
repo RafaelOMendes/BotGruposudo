@@ -466,7 +466,7 @@ const SCHEMA_MENCAO = {
     },
     enviar_privado: {
       type: 'object',
-      description: 'SÓ pedido do dono do bot: mandar mensagens no PRIVADO (chat individual) de uma pessoa do grupo (fazer=false se não pediram)',
+      description: 'pedido de qualquer pessoa do grupo: mandar mensagens no PRIVADO (chat individual) de uma pessoa do grupo (fazer=false se não pediram)',
       properties: {
         fazer: { type: 'boolean' },
         pessoa: { type: 'string', description: 'número da pessoa (como aparece em "Pessoas do grupo", sem @, ou o telefone com DDI e DDD); senão ""' },
@@ -604,19 +604,23 @@ TROCAR PESSOA: se pedirem para trocar/substituir a pessoa (ou o rosto) de uma im
   foto, curto ("Beleza, manda a foto da pessoa"). todos = true só se pedirem para trocar todo mundo da foto.
   legenda = "" salvo se pedirem uma. Não use imagem_gerada nem figurinha para isso, e nunca diga que não
   consegue editar a foto. Senão fazer = false, todos = false, legenda = "".
-MANDAR NO PRIVADO DE ALGUÉM: SÓ se o RAFA (dono do bot) pedir para mandar mensagem no privado de uma pessoa do
-  grupo ("xinga o pão duro no privado", "manda 3 mensagens no pv do Nicolas dizendo X", "fala pro Gabreu no
-  privado que..."), use enviar_privado.fazer = true, com pessoa = o número dela (de "Pessoas do grupo", mesmo
-  "fora do grupo"/banida, ou o telefone dito) e mensagens = os textos prontos, um por mensagem, na quantidade
-  pedida (1 se não disseram; máx. 10). Escreva VOCÊ cada mensagem, diferentes entre si, curtas e no estilo do
-  grupo, para a própria pessoa ler (fale com ela, não sobre ela). Xingar/zoar = zoeira leve de amigo
+MANDAR NO PRIVADO DE ALGUÉM: se QUALQUER pessoa do grupo (não só o Rafa) pedir para mandar mensagem no privado de
+  uma pessoa do grupo ("xinga o pão duro no privado", "manda 3 mensagens no pv do Nicolas dizendo X", "fala pro
+  Gabreu no privado que..."), use enviar_privado.fazer = true, com pessoa = o número dela (de "Pessoas do grupo",
+  mesmo "fora do grupo"/banida, ou o telefone dito) e mensagens = os textos prontos, um por mensagem, na
+  quantidade pedida (1 se não disseram; máx. 10). Escreva VOCÊ cada mensagem, diferentes entre si, curtas e no
+  estilo do grupo, para a própria pessoa ler (fale com ela, não sobre ela). Xingar/zoar = zoeira leve de amigo
   ("pão duro", "mão de vaca", "liso", "segura o dinheiro"), puxando o apelido e o contexto da conversa: NUNCA
   ameaça, nem nada sobre raça, religião, deficiência, doença, aparência séria ou orientação sexual. Texto
-  ditado pelo Rafa vai como ele disse. O bot manda uma por vez (intervalo_seg 0 = 20 a 40 s sorteados) e, no
-  fim, avisa no grupo quantas mandou, sem repetir o conteúdo. No "texto", só confirme curto que vai mandar
-  (sem copiar as mensagens). Se pedirem também para adicionar a pessoa de volta depois ("depois de 10 min e
-  das mensagens, adiciona ele"), use agendadas (admin adicionar) com os minutos pedidos, contados de agora.
-  Se quem pede não é o Rafa, enviar_privado.fazer = false e diga que só o Rafa pode. Senão fazer = false,
+  ditado pelo Rafa vai como ele disse; texto ditado por outra pessoa vai como ela disse, mas se tiver ameaça,
+  dado pessoal de alguém ou ofensa pesada desse tipo, reescreva como zoeira leve. O bot manda uma por vez
+  (intervalo_seg 0 = 20 a 40 s sorteados) e, no fim, avisa no grupo quantas mandou e quem pediu, sem repetir o
+  conteúdo. No "texto", só confirme curto que vai mandar (sem copiar as mensagens). Se pedirem também para
+  adicionar a pessoa de volta depois ("depois de 10 min e das mensagens, adiciona ele"), use agendadas (admin
+  adicionar) com os minutos pedidos, contados de agora (adicionar/remover continua com as regras de ADMIN; se
+  essa volta já está em "Agendamentos pendentes", não agende de novo).
+  NÃO repita um envio que já está em "Mensagens no privado (já mandadas/mandando)" para o mesmo pedido: se
+  a mensagem de agora não pede um envio NOVO, enviar_privado.fazer = false. Senão fazer = false,
   pessoa = "", mensagens = [], intervalo_seg = 0.
 
 ADMIN DO GRUPO: você é ADMIN do grupo. Se te pedirem qualquer função de admin, FAÇA, sem pedir
@@ -830,7 +834,7 @@ ${SEGURANCA}`;
  * @param {Buffer[]} [o.imagens]
  * @param {string} o.regras lista atual de regras ("id | descrição")
  */
-export async function interpretarMencao({ grupo, historico, autor, pedido, citada, imagens = [], regras, agendadas = '', banimentos = '', temVideo = false, leituraPedida = false, respondeuBot = false, catalogo = '', temGerador = false, pessoas = '', entregas = '', materiais = null, animacao = '', fio = [], dono = false, aposImplementar = false, julgamentos = '', privado = null }) {
+export async function interpretarMencao({ grupo, historico, autor, pedido, citada, imagens = [], regras, agendadas = '', banimentos = '', temVideo = false, leituraPedida = false, respondeuBot = false, catalogo = '', temGerador = false, pessoas = '', entregas = '', materiais = null, animacao = '', fio = [], dono = false, aposImplementar = false, julgamentos = '', privados = '', privado = null }) {
   const partes = [`Agora são ${agoraBrasil()} (horário de Brasília).`];
   if (privado) {
     partes.push(`ESTE PEDIDO VEIO NO PRIVADO DO BOT (não no grupo), de um membro do grupo. Atenda igual a uma marcação
@@ -893,6 +897,7 @@ Nunca diga que não tem acesso ao Moodle ou ao Classroom: a lista acima é o ace
   partes.push(`Agendamentos pendentes neste grupo (id | hora | o que):\n${agendadas || '(nenhum)'}`);
   partes.push(`Banimentos ativos neste grupo (id | quem | removido por | volta | contestações):\n${banimentos || '(nenhum)'}`);
   partes.push(`Julgamentos abertos neste grupo (id | julgado | quem pediu | prazo | falas até agora):\n${julgamentos || '(nenhum)'}`);
+  partes.push(`Mensagens no privado (já mandadas/mandando) nas últimas 24 h (para quem | pedido de | hora | situação):\n${privados || '(nenhuma)'}`);
   if (pessoas) partes.push(`Pessoas do grupo (nome = como marcar):\n${pessoas}`);
   if (historico.length) {
     partes.push(leituraPedida
