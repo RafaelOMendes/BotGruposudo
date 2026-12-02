@@ -56,14 +56,14 @@ async function validarUrl(texto) {
 }
 
 /** GET com checagem de endereço a cada redirecionamento e limite de bytes. */
-async function baixarBytes(endereco, maxBytes) {
+async function baixarBytes(endereco, maxBytes, { cabecalhos = {}, tempoMs = 60_000 } = {}) {
   let url = await validarUrl(endereco);
   let resposta;
   for (let i = 0; ; i++) {
     resposta = await fetch(url, {
       redirect: 'manual',
-      signal: AbortSignal.timeout(60_000),
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BotDoGabreu' },
+      signal: AbortSignal.timeout(tempoMs),
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) BotDoGabreu', ...cabecalhos },
     });
     const destino = resposta.headers.get('location');
     if (resposta.status >= 300 && resposta.status < 400 && destino) {
@@ -149,10 +149,12 @@ function rodar(cmd, args, cwd, timeoutMs) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { cwd, windowsHide: true });
     let err = '';
+    let out = '';
     const timer = setTimeout(() => { p.kill(); reject(new Error('download demorou demais')); }, timeoutMs);
     p.stderr.on('data', (d) => (err += d));
+    p.stdout.on('data', (d) => (out += d));
     p.on('error', (e) => { clearTimeout(timer); reject(e); });
-    p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(err.trim().split('\n').pop() || `yt-dlp saiu com ${code}`)); });
+    p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error(err.trim().split('\n').pop() || `yt-dlp saiu com ${code}`)); });
   });
 }
 
@@ -238,6 +240,97 @@ async function baixarComYtdlp(url, tipo) {
   } finally {
     try { fs.rmSync(pasta, { recursive: true, force: true }); } catch { /* a faxina do início pega */ }
   }
+}
+
+// ---------- foto de post do Instagram ----------
+// O yt-dlp só pega vídeo: em post de foto (ou carrossel) ele dá "Instagram sent an empty media response".
+// Então a foto vem em cascata: JSON do yt-dlp → página do post → embed → espelhos estilo InstaFix
+// (eeinstagram/kkinstagram, que entregam a foto sem login). Carrossel: a primeira imagem.
+const NAVEGADOR = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+};
+const ESPELHOS_INSTAGRAM = ['www.eeinstagram.com', 'www.kkinstagram.com'];
+export const ehInstagram = (url) => { try { return /(^|\.)instagram\.com$/i.test(new URL(url).hostname); } catch { return false; } };
+/** Código do post (/p/XXX/, /reel/XXX/, /tv/XXX/, também com o @ antes) ou null. */
+const codigoDoInstagram = (url) => { try { return new URL(url).pathname.match(/\/(?:p|reels?|tv)\/([A-Za-z0-9_-]{5,})/)?.[1] || null; } catch { return null; } };
+
+// Erro curto do yt-dlp (o do Instagram vem com um parágrafo de instruções).
+const erroCurto = (e) => String(e?.message || e).replace(/^ERROR:\s*(\[[^\]]+\]\s*)?[\w-]+:\s*/, '').split(/\. (?:Check|Use|See|Please)\b/)[0].slice(0, 120);
+
+// URLs de foto no HTML/JSON da página (og:image, display_url, image_versions2, img do embed).
+function fotosNaPagina(html) {
+  const t = html.replace(/\\+\//g, '/').replace(/\\+u0026/g, '&').replace(/\\+"/g, '"').replace(/&amp;/g, '&');
+  const achadas = [];
+  for (const re of [
+    /"display_url"\s*:\s*"(https:[^"]+)"/g,
+    /"image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{[^}]*?"url"\s*:\s*"(https:[^"]+)"/g,
+    /class="EmbeddedMediaImage"[^>]*?\ssrc="(https:[^"]+)"/g,
+    /<img[^>]+\ssrc="(https:[^"]+)"[^>]*class="EmbeddedMediaImage"/g,
+    /<meta[^>]+(?:property|name)="(?:og:image|twitter:image)"[^>]+content="(https:[^"]+)"/g,
+    /<meta[^>]+content="(https:[^"]+)"[^>]+(?:property|name)="(?:og:image|twitter:image)"/g,
+  ]) for (const m of t.matchAll(re)) achadas.push(m[1]);
+  // Só o CDN do Instagram/Facebook, e nada de foto de perfil (t51.2885-19).
+  return [...new Set(achadas)].filter((u) => {
+    try { return /(cdninstagram\.com|fbcdn\.net)$/i.test(new URL(u).hostname) && !u.includes('/t51.2885-19/'); } catch { return false; }
+  });
+}
+
+async function baixarFoto(url, opcoes) {
+  const { buffer, tipo: mime } = await baixarBytes(url, LIMITE.gif, opcoes);
+  if (!mime.startsWith('image/') || mime === 'image/gif') throw new Error(`não é imagem (${mime || 'sem tipo'})`);
+  return buffer;
+}
+
+/** Baixa a foto de um post do Instagram (a primeira, se for carrossel). Devolve o buffer da imagem. */
+export async function fotoDoInstagram(url) {
+  const codigo = codigoDoInstagram(url);
+  if (!codigo) throw new Error('não é link de post do Instagram');
+  const motivos = [];
+  const tentar = async (nome, achar) => {
+    try {
+      const urls = await achar();
+      if (!urls.length) { motivos.push(`${nome}: sem URL da foto`); return null; }
+      let ultimo;
+      for (const u of urls.slice(0, 3)) {
+        try { return await baixarFoto(u, { cabecalhos: NAVEGADOR }); } catch (e) { ultimo = e; }
+      }
+      motivos.push(`${nome}: ${erroCurto(ultimo)}`);
+    } catch (e) {
+      motivos.push(`${nome}: ${erroCurto(e)}`);
+    }
+    return null;
+  };
+  const post = `https://www.instagram.com/p/${codigo}/`;
+
+  // 1) yt-dlp: o JSON traz as miniaturas (a maior é a foto do post).
+  let foto = ytdlp ? await tentar('yt-dlp', async () => {
+    const saida = await rodar(ytdlp, [
+      '-J', '--no-playlist', '--no-warnings', '--ignore-no-formats-error', ...(cookies ? ['--cookies', cookies] : []), post,
+    ], os.tmpdir(), 90_000);
+    let info = JSON.parse(saida);
+    if (info.entries?.length) info = info.entries[0];
+    const miniaturas = (info.thumbnails || []).filter((x) => x.url).sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0));
+    return [...miniaturas.map((x) => x.url), info.thumbnail].filter(Boolean);
+  }) : null;
+
+  // 2) A página do post com cara de navegador (og:image, JSON embutido).
+  foto ||= await tentar('página', async () => fotosNaPagina((await baixarBytes(post, 5 * MB, { cabecalhos: NAVEGADOR, tempoMs: 30_000 })).buffer.toString('utf8')));
+
+  // 3) A página de embed (a que os sites usam para mostrar o post).
+  foto ||= await tentar('embed', async () => fotosNaPagina((await baixarBytes(`${post}embed/captioned/`, 5 * MB, { cabecalhos: NAVEGADOR, tempoMs: 30_000 })).buffer.toString('utf8')));
+
+  // 4) Espelhos estilo InstaFix: /images/<código>/1 redireciona para a foto no CDN do Instagram.
+  for (const host of ESPELHOS_INSTAGRAM) {
+    if (foto) break;
+    try {
+      foto = await baixarFoto(`https://${host}/images/${codigo}/1`, { tempoMs: 25_000 });
+    } catch (e) {
+      motivos.push(`${host.replace(/^www\./, '')}: ${erroCurto(e)}`);
+    }
+  }
+  if (!foto) throw new Error(`não consegui a foto do Instagram (${motivos.join('; ')})`);
+  return foto;
 }
 
 // ---------- conversões ----------
@@ -332,9 +425,24 @@ async function montar(tipo, buffer, { mime = '', ext = '', nome = '', url = '', 
  * @param {string} legenda
  */
 export async function prepararAnexo({ url, tipo, nome }, legenda = '') {
+  // Foto de post do Instagram (o link do post com tipo "imagem"): cascata do fotoDoInstagram.
+  if (ehInstagram(url) && codigoDoInstagram(url) && (tipo === 'imagem' || tipo === 'gif')) {
+    return montar('imagem', await fotoDoInstagram(url), { url, legenda });
+  }
+
   // Redes sociais (TikTok, X, YouTube, Instagram...): baixa com o yt-dlp.
   if (ehSiteDeVideo(url) && tipo !== 'imagem' && tipo !== 'documento') {
-    const { buffer, ext } = await baixarComYtdlp(url, tipo === 'audio' ? 'audio' : 'video');
+    let baixado;
+    try {
+      baixado = await baixarComYtdlp(url, tipo === 'audio' ? 'audio' : 'video');
+    } catch (e) {
+      // Post do Instagram sem vídeo (foto/carrossel de fotos): manda a foto no lugar.
+      if (tipo === 'audio' || !ehInstagram(url) || !codigoDoInstagram(url)) throw e;
+      let foto;
+      try { foto = await fotoDoInstagram(url); } catch (e2) { throw new Error(`yt-dlp: ${erroCurto(e)}; ${e2.message}`); }
+      return montar('imagem', foto, { url, legenda });
+    }
+    const { buffer, ext } = baixado;
     return montar(tipo === 'audio' ? 'audio' : 'video', buffer, { ext, nome, url, legenda });
   }
 

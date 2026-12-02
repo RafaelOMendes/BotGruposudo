@@ -23,6 +23,7 @@ cookies.txt
 .banimentos.json
 calendarios/
 .pendente-dono.json
+.pendente-dono-privado.json
 .periodos-fora.json
 .historico-na-volta.json
 .julgamentos.json

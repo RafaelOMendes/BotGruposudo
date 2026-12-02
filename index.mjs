@@ -43,7 +43,7 @@ import { decifrarEdicao, guardarSegredo } from './edicoes.mjs';
 import { contagem, encerrar, enquetesAbertas, novoSegredo, registrarEnquete, registrarVoto } from './enquetes.mjs';
 import { agendar, pendentes, vencidas, salvarAgenda, cancelar as cancelarAgendada } from './agenda.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { audioDoVideo, baixarImagemDaWeb, baixarMidiaDaWeb, duracaoAnimada, ehAnimada, ehSiteDeVideo, figurinhaAnimada, figurinhaParaMidia, iniciarDownloads, prepararAnexo, temDownloaderDeVideo } from './web.mjs';
+import { audioDoVideo, baixarImagemDaWeb, baixarMidiaDaWeb, duracaoAnimada, ehAnimada, ehInstagram, ehSiteDeVideo, figurinhaAnimada, figurinhaParaMidia, iniciarDownloads, prepararAnexo, temDownloaderDeVideo } from './web.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 // "node index.mjs --verificar": só carrega os módulos (pega import quebrado) e sai. Usado antes de
@@ -968,6 +968,9 @@ async function iniciar() {
       let figurinhaPronta = null;
       let audioDaFigurinha = null; // som do vídeo, mandado logo depois da figurinha (figurinha não tem som)
       let servico = null; // quando o bot fez um serviço (não só respondeu), a mensagem leva uma marca
+      // Pedido no privado para MANDAR no grupo: o texto e os anexos saem no grupo; no privado, só a confirmação.
+      let destino = privado && v?.mandar_no_grupo ? jid : chat;
+      let recado = null; // { para, texto }: aviso à parte no privado de quem pediu (ex: download que falhou)
       const idsDoAutor = [m.key.participant, m.key.participantAlt].filter(Boolean).map((i) => digitos(jidNormalizedUser(i)));
       // Gerar imagem leva ~1 a 2 min: avisa na hora para ninguém achar que travou.
       const avisarGerando = async () => {
@@ -981,7 +984,7 @@ async function iniciar() {
         if (dono && v.implementar?.fazer && v.implementar.pedido?.trim()) {
           servico = 'Implementando';
           resposta = resposta || 'Isso eu ainda não sei fazer: vou programar agora e já faço (leva alguns minutos).';
-          implementarPedido({ pedido: v.implementar.pedido.trim(), original: pedido, m, jid, autor }).catch((e) => log('Implementar: erro', e.stack || e));
+          implementarPedido({ pedido: v.implementar.pedido.trim(), original: pedido, m, jid, autor, chat, privado }).catch((e) => log('Implementar: erro', e.stack || e));
         }
         if (v.acao === 'responder' && Array.isArray(v.anexos)) anexos = v.anexos.filter((a) => a?.url).slice(0, 3);
         if (v.acao === 'criar_regra' && v.regra_modelo) {
@@ -1348,7 +1351,7 @@ async function iniciar() {
               log(`Não deu para baixar ${a.tipo} (${e.message}): ${url}`);
             }
           }
-          if (!pronto) { falhas.push({ somOuVideo, texto: `${a.url} (${erro.message})` }); continue; }
+          if (!pronto) { falhas.push({ somOuVideo, url: a.url, texto: `${a.url} (${erro.message})` }); continue; }
           const sha = shaDoAnexo(pronto);
           if (sha && (shasVistos.has(sha) || anexoRecente(jid, { sha }, janela))) {
             log(`Não mando de novo (mesmo arquivo já ${shasVistos.has(sha) ? 'nesta resposta' : 'mandado'}): ${a.url}`);
@@ -1365,7 +1368,21 @@ async function iniciar() {
         if (anexos.length && !servico) servico = 'Download';
         // Se um áudio/vídeo deu certo, as tentativas que falharam antes não interessam a ninguém.
         const erros = falhas.filter((f) => !(f.somOuVideo && midiaOk)).map((f) => f.texto);
-        if (erros.length) resposta = `${resposta || ''}\n\nNão consegui baixar:\n${erros.map((f) => '- ' + f).join('\n')}`.trim();
+        // Ia para o grupo a pedido do privado, ou o dono pediu no grupo algo do Instagram: o motivo da falha
+        // vai só no privado de quem pediu; se nada baixou, nada sai no grupo.
+        const errosNoPrivado = destino === jid && (chat !== jid || (dono && falhas.some((f) => ehInstagram(f.url))));
+        if (erros.length && errosNoPrivado) {
+          const para = chat !== jid ? chat
+            : jidNormalizedUser([m.key.participantAlt, m.key.participant].find((i) => i?.endsWith('@s.whatsapp.net')) || m.key.participant);
+          const txt = `Não consegui baixar:\n${erros.map((f) => '- ' + f).join('\n')}`;
+          if (!prontos.length && !jaMandados.length) {
+            destino = para;
+            resposta = `Não mandei nada no grupo. ${txt}`;
+            log(`Download falhou: não mando nada no grupo; aviso ${autor} no privado.`);
+          } else {
+            recado = { para, texto: txt };
+          }
+        } else if (erros.length) resposta = `${resposta || ''}\n\nNão consegui baixar:\n${erros.map((f) => '- ' + f).join('\n')}`.trim();
         if (jaMandados.length && !anexos.some((x) => x.audio || x.video)) {
           const oQue = jaMandados.includes('audio') ? 'Esse áudio' : jaMandados.includes('video') ? 'Esse vídeo' : 'Esse arquivo';
           resposta = `${resposta || ''}\n\n(${oQue} já foi mandado aí em cima; não mando de novo.)`.trim();
@@ -1373,6 +1390,8 @@ async function iniciar() {
       } catch (e) {
         log('Erro ao perguntar ao claude:', e.message);
         resposta = 'Travei aqui, tenta de novo daqui a pouco.';
+        destino = chat;
+        recado = null;
         anexos = [];
         figurinhaPronta = null;
         audioDaFigurinha = null;
@@ -1398,21 +1417,29 @@ async function iniciar() {
         if (mentions.length) anexos[0].mentions = mentions;
       }
       let ultimaId = null;
+      const citar = destino === chat ? { quoted: m } : {}; // mensagem do privado não dá para citar no grupo
       if (!(anexos.length && 'caption' in anexos[0] && anexos[0].caption) && resposta) {
-        ultimaId = guardarEnviada(await sock.sendMessage(chat, { text: resposta, mentions }, { quoted: m }))?.key?.id || ultimaId;
+        ultimaId = guardarEnviada(await sock.sendMessage(destino, { text: resposta, mentions }, citar))?.key?.id || ultimaId;
       }
       for (const [i, anexo] of anexos.entries()) {
-        const id = guardarEnviada(await sock.sendMessage(chat, anexo, i === 0 ? { quoted: m } : {}))?.key?.id;
+        const id = guardarEnviada(await sock.sendMessage(destino, anexo, i === 0 ? citar : {}))?.key?.id;
         const g = id && mensagensGuardadas.get(id);
         if (g && chavesDosAnexos.has(anexo)) g.chave = chavesDosAnexos.get(anexo); // para não mandar de novo
         ultimaId = id || ultimaId;
       }
-      if (figurinhaPronta) ultimaId = guardarEnviada(await sock.sendMessage(chat, { sticker: figurinhaPronta }, { quoted: m }))?.key?.id || ultimaId;
-      if (audioDaFigurinha) ultimaId = guardarEnviada(await sock.sendMessage(chat, audioDaFigurinha, { quoted: m }))?.key?.id || ultimaId;
-      if (privado) { lembrarPrivado(chat, 'Bot', resposta || '[anexo]'); respostasPrivado.set(chat, [...(respostasPrivado.get(chat) || []), Date.now()]); }
-      if (!privado) registrar(jid, 'Bot', resposta || '[anexo]');
-      if (!privado) ultimaRespostaBot.set(jid, { autorId: jidNormalizedUser(autorId), em: Date.now(), n: contadorMsgs.get(jid) || 0, msgId: ultimaId });
-      log(`Respondi ${privado ? 'no privado ' : ''}${autor}: "${(resposta || '').slice(0, 80).replace(/\n/g, ' ')}"${anexos.length ? ` + ${anexos.length} anexo(s)` : ''}${figurinhaPronta ? ' + figurinha' : ''}${audioDaFigurinha ? ' + áudio' : ''}`);
+      if (figurinhaPronta) ultimaId = guardarEnviada(await sock.sendMessage(destino, { sticker: figurinhaPronta }, citar))?.key?.id || ultimaId;
+      if (audioDaFigurinha) ultimaId = guardarEnviada(await sock.sendMessage(destino, audioDaFigurinha, citar))?.key?.id || ultimaId;
+      const noPrivado = destino !== jid;
+      if (noPrivado) { lembrarPrivado(destino, 'Bot', resposta || '[anexo]'); respostasPrivado.set(destino, [...(respostasPrivado.get(destino) || []), Date.now()]); }
+      if (!noPrivado) registrar(jid, 'Bot', resposta || '[anexo]');
+      if (!noPrivado) ultimaRespostaBot.set(jid, { autorId: jidNormalizedUser(autorId), em: Date.now(), n: contadorMsgs.get(jid) || 0, msgId: ultimaId });
+      log(`Respondi ${noPrivado ? 'no privado ' : chat !== jid ? 'no grupo (pedido do privado) ' : ''}${autor}: "${(resposta || '').slice(0, 80).replace(/\n/g, ' ')}"${anexos.length ? ` + ${anexos.length} anexo(s)` : ''}${figurinhaPronta ? ' + figurinha' : ''}${audioDaFigurinha ? ' + áudio' : ''}`);
+      // Mandou no grupo a pedido do privado: confirma lá (com o que não deu para baixar, se for o caso).
+      if (!noPrivado && chat !== jid) recado = { para: chat, texto: ['Mandado no grupo.', recado?.texto].filter(Boolean).join('\n\n') };
+      if (recado) {
+        await enviarPrivado(recado.para, marcaServico(servico || 'Download', recado.texto))
+          .then(() => log(`Avisei ${autor} no privado: "${recado.texto.slice(0, 80).replace(/\n/g, ' ')}"`), (e) => log(`Não deu para avisar ${autor} no privado (${e.message}).`));
+      }
     };
     const decisao = filaClaude.then(decidir);
     filaClaude = decisao.catch(() => {}); // libera a fila assim que o Claude responde
@@ -1434,9 +1461,12 @@ async function iniciar() {
   // Se a conferência falhar, desfaz o commit e continua no código antigo.
   let implementando = false;
   const ARQ_PENDENTE = path.join(DIR, '.pendente-dono.json');
+  // Pedido feito no privado: a mensagem não fica guardada (só as do grupo ficam), então ela e a conversa
+  // do privado vão neste arquivo, para o pedido ser refeito no privado depois de reiniciar.
+  const ARQ_PENDENTE_PRIVADO = path.join(DIR, '.pendente-dono-privado.json');
   const git = (...args) => execFileSync('git', args, { cwd: DIR, encoding: 'utf8', windowsHide: true }).trim();
-  async function implementarPedido({ pedido, original, m, jid, autor }) {
-    const avisar = async (texto) => guardarEnviada(await sock.sendMessage(jid, { text: marcaServico('Implementação', texto) }, { quoted: m }));
+  async function implementarPedido({ pedido, original, m, jid, autor, chat = jid, privado = null }) {
+    const avisar = async (texto) => guardarEnviada(await sock.sendMessage(chat, { text: marcaServico('Implementação', texto) }, { quoted: m }));
     if (implementando) { await avisar('Já estou programando outra coisa; manda de novo quando eu terminar.'); return; }
     if (git('status', '--porcelain', '--untracked-files=no')) {
       log('Implementar: há mudanças não salvas no código; não mexo.');
@@ -1472,6 +1502,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       try { git('push', '-q'); } catch (e) { log(`Implementar: push falhou (${e.message}); fica só local.`); }
       log(`Implementar: pronto (${git('log', '--oneline', '-1')}). Reiniciando para usar.`);
       await avisar(`${curto(resumoFeito, 160) || 'Pronto.'}\nReiniciando; já volto e faço o pedido.`);
+      if (chat !== jid) {
+        const conversa = [...(privado || []), `[${horaBR(Date.now())}] ${autor}: ${textoDa(m)}`];
+        fs.writeFileSync(ARQ_PENDENTE_PRIVADO, JSON.stringify({ chat, privado: conversa, msg: m, em: Date.now() }, BufferJSON.replacer));
+      }
       fs.writeFileSync(ARQ_PENDENTE, JSON.stringify({ jid, id: m.key.id, em: Date.now() }));
       setTimeout(() => process.exit(0), 3000); // start.cmd sobe de novo com o código novo
     } catch (e) {
@@ -1491,11 +1525,21 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     let p;
     try { p = JSON.parse(fs.readFileSync(ARQ_PENDENTE, 'utf8')); } catch { return; }
     fs.rmSync(ARQ_PENDENTE, { force: true });
+    let priv = null;
+    try { priv = JSON.parse(fs.readFileSync(ARQ_PENDENTE_PRIVADO, 'utf8'), BufferJSON.reviver); } catch { /* pedido foi no grupo */ }
+    fs.rmSync(ARQ_PENDENTE_PRIVADO, { force: true });
     if (Date.now() - p.em > 60 * 60e3) return;
-    const m = mensagensGuardadas.get(p.id);
+    if (priv && (!priv.msg?.key || Date.now() - priv.em > 60 * 60e3)) priv = null;
+    const m = priv ? { ...priv.msg, key: { ...priv.msg.key, id: priv.msg.key.id || p.id } } : mensagensGuardadas.get(p.id);
     if (!m) { log('Implementar: não achei a mensagem do pedido para refazer.'); return; }
-    log('Implementar: refazendo o pedido do dono com o código novo.');
-    await responderMarcacao(m, p.jid, await metadadosGrupo(p.jid), { aposImplementar: true });
+    log(`Implementar: refazendo o pedido do dono com o código novo${priv ? ' (no privado)' : ''}.`);
+    if (!priv) { await responderMarcacao(m, p.jid, await metadadosGrupo(p.jid), { aposImplementar: true }); return; }
+    // A conversa do privado (para o Claude ter o fio): o pedido é a última linha.
+    for (const linha of (priv.privado || []).slice(0, -1)) {
+      const [, quem, texto] = linha.match(/^\[[^\]]*\]\s*([^:]+):\s*(.*)$/) || [];
+      if (quem) lembrarPrivado(priv.chat, quem, texto);
+    }
+    await responderMarcacao(m, p.jid, await metadadosGrupo(p.jid), { aposImplementar: true, chat: priv.chat, privado: (priv.privado || []).slice(0, -1) });
   }
 
   // ---------- marcar pessoas ----------

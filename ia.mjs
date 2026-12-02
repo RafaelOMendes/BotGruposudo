@@ -489,6 +489,7 @@ const SCHEMA_MENCAO = {
         additionalProperties: false,
       },
     },
+    mandar_no_grupo: { type: 'boolean', description: 'pedido no PRIVADO que manda postar no grupo ("manda no grupo", "envia lá marcando o fulano"): true = o texto e os anexos vão no grupo e o bot só confirma no privado; fora do privado, false' },
     documento: {
       type: 'object',
       description: 'PDF que VOCÊ escreve e o bot gera e manda no grupo (fazer=false se não pediram)',
@@ -505,7 +506,7 @@ const SCHEMA_MENCAO = {
   required: [
     'acao', 'texto', 'regra_descricao', 'regra_remetente', 'regra_tipo_mensagem', 'regra_texto_modo',
     'regra_texto_valor', 'regra_acao_tipo', 'regra_acao_conteudo', 'regra_so_figurinha_citada', 'regra_apagar_id', 'regra_modelo', 'anexos',
-    'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'admin', 'enquete', 'agendadas',
+    'mandar_no_grupo', 'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'admin', 'enquete', 'agendadas',
     'cancelar_agendadas', 'implementar', 'contestacao', 'julgamento', 'cancelar_julgamento',
   ],
   additionalProperties: false,
@@ -786,8 +787,11 @@ export async function interpretarMencao({ grupo, historico, autor, pedido, citad
   if (privado) {
     partes.push(`ESTE PEDIDO VEIO NO PRIVADO DO BOT (não no grupo), de um membro do grupo. Atenda igual a uma marcação
 no grupo: as ações (figurinha, meme, imagem, download, regra, admin, agendamento...) valem para o grupo
-"${grupo}", mas a sua resposta (texto, figurinha, anexos) vai só no privado dessa pessoa. O histórico abaixo é do
-grupo; a conversa no privado até agora é esta:
+"${grupo}", mas a sua resposta (texto, figurinha, anexos) vai só no privado dessa pessoa. EXCEÇÃO: se ela pediu
+para MANDAR/POSTAR algo NO GRUPO ("manda no grupo", "envia lá marcando o Gabreu"), mandar_no_grupo = true: o
+"texto" (escrito para o grupo, com as @marcações pedidas) e os "anexos" saem no grupo, e o bot confirma no
+privado sozinho; não use agendada para isso. Se o download falhar, nada sai no grupo e o bot avisa no privado
+o motivo. Senão mandar_no_grupo = false. O histórico abaixo é do grupo; a conversa no privado até agora é esta:
 ${privado.length ? privado.join('\n') : '(começou agora)'}`);
   }
   partes.push(dono
@@ -1058,8 +1062,11 @@ GERE SEM FRESCURA. É um grupo de amigos brincando entre si, e eles querem image
       ? `o conteúdo TEM que ser baixado e mandado como arquivo, nunca só o link. Ache a URL da
        postagem/vídeo específico (pesquise até achar o post certo) e coloque em "anexos" com tipo
        "video" (ou "audio" se pediram só o som/música): o bot baixa com o yt-dlp (até 15 min e ~45 MB).
-       Para FOTO de post (Instagram, X...), ache a URL direta da imagem (ex: pbs.twimg.com,
-       cdninstagram.com) e use tipo "imagem". Se mandarem um link dessas redes no grupo e pedirem o
+       FOTO de post do Instagram (post de foto ou carrossel): use o PRÓPRIO link do post
+       (instagram.com/p/...) com tipo "imagem"; o bot pega a foto sozinho (a primeira, se for carrossel),
+       mesmo sem a URL direta. Na dúvida se o post do Instagram é foto ou vídeo, use "video": se não tiver
+       vídeo, o bot manda a foto. Para FOTO de outras redes (X...), ache a URL direta da imagem (ex:
+       pbs.twimg.com) e use tipo "imagem". Se mandarem um link dessas redes no grupo e pedirem o
        conteúdo, use esse link. O link pode ir no texto também, mas o arquivo vai em "anexos".`
       : 'o bot ainda NÃO consegue baixar desses sites; mande o link no texto em vez de anexo.'),
     conteudo,
