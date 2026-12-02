@@ -1252,6 +1252,26 @@ async function iniciar() {
           }
         }
 
+        // Mensagens no privado de alguém do grupo (só o dono pede): saem uma a uma, em segundo plano, e no
+        // fim o bot conta no grupo quantas mandou (sem repetir o conteúdo).
+        if (v.acao === 'responder' && v.enviar_privado?.fazer) {
+          const textos = (v.enviar_privado.mensagens || []).map((t) => String(t || '').trim()).filter(Boolean).slice(0, 10);
+          servico = 'Privado';
+          if (!dono) resposta = 'Só o Rafa pode me mandar falar no privado dos outros.';
+          else if (!textos.length) resposta = 'Faltou o que mandar no privado.';
+          else {
+            try {
+              const alvo = await alvoDoPrivado(v.enviar_privado.pessoa, jid, meta);
+              mandarNoPrivado({ alvo, textos, intervaloSeg: Number(v.enviar_privado.intervalo_seg) || 0, jid, chat, autor })
+                .catch((e) => log(`Privado para ${alvo.nome}: erro (${e.message}).`));
+              resposta = resposta || `Mandando ${textos.length} mensagem(ns) no privado de ${alvo.nome}; aviso no grupo quando acabar.`;
+            } catch (e) {
+              log(`Privado pedido por ${autor} não deu (${e.message}).`);
+              resposta = `Não mandei no privado: ${e.message}.`;
+            }
+          }
+        }
+
         // Várias figurinhas: uma para CADA mídia que a pessoa mandou nos últimos minutos, cada uma
         // como um serviço próprio (responde a mídia de origem; se uma falhar, as outras saem).
         if (v.acao === 'responder' && v.figurinha?.fazer && v.figurinha.varias && v.figurinha.origem === 'imagem') {
@@ -2108,6 +2128,60 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     if ([...ids].some((d) => gruposudo.membros.has(d))) return { membro: { id: gruposudo.jid } };
     if (await banDoPrivado(idsChat)) return true;
     return julgAbertos().some((j) => papelNoJulgamento(j, [...ids]) !== 'outro membro');
+  }
+
+  // ---------- mensagens no privado de alguém, a pedido do dono ----------
+  // A pessoa precisa ser do Gruposudo (membro, alguém que já falou nele, banido ou julgado): o bot não
+  // escreve para contato de fora. Se já há conversa com ela no privado, manda na mesma.
+  async function alvoDoPrivado(n, jid, meta) {
+    const d = digitos(n);
+    if (!d) throw new Error('não sei o número da pessoa');
+    const ids = new Set();
+    for (const i of [`${d}@s.whatsapp.net`, `${d}@lid`]) for (const x of await idsDaPessoa(i, meta)) ids.add(x);
+    const digs = new Set([...ids].map(digitos));
+    const conhecido = [...digs].some((x) => conhecidos.get(jid)?.has(x));
+    if (!conhecido && !(await doGruposudo([...ids]))) throw new Error('essa pessoa não é do grupo');
+    const p = (meta?.participants || []).find((x) => [x.id, x.lid, x.phoneNumber].filter(Boolean).some((i) => digs.has(digitos(jidNormalizedUser(i)))));
+    let destino = [...conversasPrivadas.keys()].find((c) => digs.has(digitos(c)))
+      || [p?.phoneNumber, p?.id].find((i) => i?.endsWith('@s.whatsapp.net'));
+    if (!destino) {
+      // Sem mapa LID → número: pergunta ao WhatsApp qual dos ids é um número com conta.
+      for (const x of [...ids].filter((i) => i.endsWith('@s.whatsapp.net'))) {
+        const [w] = await sock.onWhatsApp(digitos(x)).catch(() => []);
+        if (w?.exists) { destino = jidNormalizedUser(w.jid); break; }
+      }
+    }
+    destino = destino || [...ids].find((i) => i.endsWith('@lid'));
+    if (!destino) throw new Error('não achei o WhatsApp dessa pessoa');
+    const nome = nomeDaPessoa(...ids) || `+${digitos(destino)}`;
+    return { jid: destino, nome };
+  }
+  // Uma por vez, com intervalo (pedido, ou sorteado de 20 a 40 s); no fim, a contagem no grupo (e no
+  // privado de quem pediu, se o pedido veio de lá).
+  async function mandarNoPrivado({ alvo, textos, intervaloSeg, jid, chat, autor }) {
+    log(`Privado: mandando ${textos.length} mensagem(ns) para ${alvo.nome} (${alvo.jid}), pedido de ${autor}.`);
+    let feitas = 0;
+    for (const [i, t] of textos.entries()) {
+      if (i) await new Promise((ok) => setTimeout(ok, (intervaloSeg > 0 ? Math.min(600, Math.max(3, intervaloSeg)) : 20 + Math.random() * 20) * 1000));
+      try {
+        await sock.sendPresenceUpdate('composing', alvo.jid).catch(() => {});
+        await new Promise((ok) => setTimeout(ok, 1500 + Math.min(4000, t.length * 40)));
+        await enviarPrivado(alvo.jid, t);
+        feitas++;
+        log(`Privado ${i + 1}/${textos.length} para ${alvo.nome}: "${t.slice(0, 80).replace(/\n/g, ' ')}"`);
+      } catch (e) {
+        log(`Privado ${i + 1}/${textos.length} para ${alvo.nome} não foi (${e.message}).`);
+      } finally {
+        await sock.sendPresenceUpdate('paused', alvo.jid).catch(() => {});
+      }
+    }
+    const txt = feitas === textos.length
+      ? `${feitas} mensagem(ns) mandada(s) no privado de ${alvo.nome}.`
+      : `${feitas} de ${textos.length} mensagens mandadas no privado de ${alvo.nome}; ${textos.length - feitas} não foi.`;
+    log(`Privado para ${alvo.nome}: ${feitas}/${textos.length} mandada(s).`);
+    guardarEnviada(await sock.sendMessage(jid, { text: marcaServico('Privado', txt) }));
+    registrar(jid, 'Bot', txt);
+    if (chat !== jid) await enviarPrivado(chat, marcaServico('Privado', txt)).catch(() => {});
   }
 
   // ---------- troca de pessoa esperando a próxima imagem ----------

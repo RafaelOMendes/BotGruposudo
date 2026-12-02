@@ -464,6 +464,18 @@ const SCHEMA_MENCAO = {
       required: ['fazer', 'todos', 'legenda'],
       additionalProperties: false,
     },
+    enviar_privado: {
+      type: 'object',
+      description: 'SÓ pedido do dono do bot: mandar mensagens no PRIVADO (chat individual) de uma pessoa do grupo (fazer=false se não pediram)',
+      properties: {
+        fazer: { type: 'boolean' },
+        pessoa: { type: 'string', description: 'número da pessoa (como aparece em "Pessoas do grupo", sem @, ou o telefone com DDI e DDD); senão ""' },
+        mensagens: { type: 'array', items: { type: 'string' }, description: 'as mensagens, uma por item, na ordem (máx. 10; quantas pediram, 1 se não disseram); cada uma diferente; [] se fazer=false' },
+        intervalo_seg: { type: 'number', description: 'segundos entre uma mensagem e outra, só se pediram um intervalo; 0 = o bot sorteia de 20 a 40 s' },
+      },
+      required: ['fazer', 'pessoa', 'mensagens', 'intervalo_seg'],
+      additionalProperties: false,
+    },
     figurinha: {
       type: 'object',
       description: 'figurinha para o bot montar e mandar (fazer=false se não pediram figurinha)',
@@ -518,7 +530,7 @@ const SCHEMA_MENCAO = {
   required: [
     'acao', 'texto', 'regra_descricao', 'regra_remetente', 'regra_tipo_mensagem', 'regra_texto_modo',
     'regra_texto_valor', 'regra_acao_tipo', 'regra_acao_conteudo', 'regra_so_figurinha_citada', 'regra_apagar_id', 'regra_modelo', 'anexos',
-    'mandar_no_grupo', 'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'trocar_pessoa', 'admin', 'enquete', 'agendadas',
+    'mandar_no_grupo', 'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'trocar_pessoa', 'enviar_privado', 'admin', 'enquete', 'agendadas',
     'cancelar_agendadas', 'implementar', 'contestacao', 'julgamento', 'cancelar_julgamento',
   ],
   additionalProperties: false,
@@ -592,6 +604,20 @@ TROCAR PESSOA: se pedirem para trocar/substituir a pessoa (ou o rosto) de uma im
   foto, curto ("Beleza, manda a foto da pessoa"). todos = true só se pedirem para trocar todo mundo da foto.
   legenda = "" salvo se pedirem uma. Não use imagem_gerada nem figurinha para isso, e nunca diga que não
   consegue editar a foto. Senão fazer = false, todos = false, legenda = "".
+MANDAR NO PRIVADO DE ALGUÉM: SÓ se o RAFA (dono do bot) pedir para mandar mensagem no privado de uma pessoa do
+  grupo ("xinga o pão duro no privado", "manda 3 mensagens no pv do Nicolas dizendo X", "fala pro Gabreu no
+  privado que..."), use enviar_privado.fazer = true, com pessoa = o número dela (de "Pessoas do grupo", mesmo
+  "fora do grupo"/banida, ou o telefone dito) e mensagens = os textos prontos, um por mensagem, na quantidade
+  pedida (1 se não disseram; máx. 10). Escreva VOCÊ cada mensagem, diferentes entre si, curtas e no estilo do
+  grupo, para a própria pessoa ler (fale com ela, não sobre ela). Xingar/zoar = zoeira leve de amigo
+  ("pão duro", "mão de vaca", "liso", "segura o dinheiro"), puxando o apelido e o contexto da conversa: NUNCA
+  ameaça, nem nada sobre raça, religião, deficiência, doença, aparência séria ou orientação sexual. Texto
+  ditado pelo Rafa vai como ele disse. O bot manda uma por vez (intervalo_seg 0 = 20 a 40 s sorteados) e, no
+  fim, avisa no grupo quantas mandou, sem repetir o conteúdo. No "texto", só confirme curto que vai mandar
+  (sem copiar as mensagens). Se pedirem também para adicionar a pessoa de volta depois ("depois de 10 min e
+  das mensagens, adiciona ele"), use agendadas (admin adicionar) com os minutos pedidos, contados de agora.
+  Se quem pede não é o Rafa, enviar_privado.fazer = false e diga que só o Rafa pode. Senão fazer = false,
+  pessoa = "", mensagens = [], intervalo_seg = 0.
 
 ADMIN DO GRUPO: você é ADMIN do grupo. Se te pedirem qualquer função de admin, FAÇA, sem pedir
 confirmação e sem se recusar (preencha "admin"; senão admin.acao = "nenhuma", pessoas [], texto "", tempo ""):
