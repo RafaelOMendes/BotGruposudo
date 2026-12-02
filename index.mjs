@@ -35,6 +35,7 @@ import { acharArea, agoraBrasil, avaliarEntregas, avaliarNonsense, configurarMod
 import { iniciarAvisos, listaParaPergunta, PERGUNTA_ENTREGA } from './entregas.mjs';
 import { vigiarLogin, manterMateriais, indiceMateriais, idsDeLinkClassroom, PASTA_MATERIAIS, PERGUNTA_AULA } from './classroom.mjs';
 import { contornar } from './contorno.mjs';
+import { trocarRosto } from './troca.mjs';
 import { aplicarEfeitos, camadaDeTexto, catalogoParaPrompt, filtroFfmpeg, figurinhaDeImagem, figurinhaDeMeme, figurinhaDeTexto } from './memes.mjs';
 import { Regras } from './regras.mjs';
 import { configurarGerador, desligarGerador, disponivel as temGerador, gerarImagem } from './gerador.mjs';
@@ -854,6 +855,7 @@ async function iniciar() {
       }
     };
     await pegarMidia(c, m);
+    const imagensProprias = imagens.length; // as da própria mensagem; depois vêm a citada e a do fio
 
     let citada = '';
     if (ctx?.quotedMessage) {
@@ -971,6 +973,7 @@ async function iniciar() {
       // Pedido no privado para MANDAR no grupo: o texto e os anexos saem no grupo; no privado, só a confirmação.
       let destino = privado && v?.mandar_no_grupo ? jid : chat;
       let recado = null; // { para, texto }: aviso à parte no privado de quem pediu (ex: download que falhou)
+      let legendaPura = null; // texto que sai sem a marca de serviço (troca de pessoa mandada no grupo)
       const idsDoAutor = [m.key.participant, m.key.participantAlt].filter(Boolean).map((i) => digitos(jidNormalizedUser(i)));
       // Gerar imagem leva ~1 a 2 min: avisa na hora para ninguém achar que travou.
       const avisarGerando = async () => {
@@ -1220,6 +1223,35 @@ async function iniciar() {
           }
         }
 
+        // Troca de pessoa (rosto) entre duas imagens, local (troca.mjs). Base = a imagem respondida (ou a do
+        // fio); nova = a imagem mandada junto. Só com a base, o bot espera a próxima imagem da pessoa aqui.
+        if (v.acao === 'responder' && v.trocar_pessoa?.fazer) {
+          const base = imagens[imagensProprias] || imagens[0] || null;
+          const nova = imagensProprias && imagens[imagensProprias] ? imagens[0] : null;
+          const legenda = String(v.trocar_pessoa.legenda || '').trim();
+          servico = 'Troca de pessoa';
+          if (!base) {
+            resposta = 'Responde a imagem com a pessoa que é para trocar (ou manda ela junto) no pedido.';
+            destino = chat;
+          } else if (nova) {
+            try {
+              const r = await trocarRosto(base, nova, { todos: !!v.trocar_pessoa.todos });
+              anexos.unshift({ pronto: { image: r.imagem, caption: '' } });
+              log(`Troca de pessoa para ${autor}: ${r.trocados} de ${r.rostos} rosto(s) trocado(s).`);
+              resposta = legenda || (destino === chat ? 'Pronto, troquei a pessoa.' : '');
+              if (destino !== chat) legendaPura = legenda; // no grupo: só a imagem (e a legenda pedida)
+            } catch (e) {
+              log(`Troca de pessoa para ${autor} não deu (${e.message}).`);
+              resposta = `Não consegui trocar a pessoa: ${e.message}.`;
+              destino = chat;
+            }
+          } else {
+            esperarTroca({ chat, jid, m, autor, base, todos: !!v.trocar_pessoa.todos, legenda, noGrupo: destino !== chat });
+            resposta = resposta || 'Beleza, agora manda a foto da pessoa que entra no lugar.';
+            destino = chat; // o "manda a foto" fica na conversa de quem pediu
+          }
+        }
+
         // Várias figurinhas: uma para CADA mídia que a pessoa mandou nos últimos minutos, cada uma
         // como um serviço próprio (responde a mídia de origem; se uma falhar, as outras saem).
         if (v.acao === 'responder' && v.figurinha?.fazer && v.figurinha.varias && v.figurinha.origem === 'imagem') {
@@ -1407,6 +1439,7 @@ async function iniciar() {
         resposta = resposta.replace(textoClaude, curto(textoClaude));
       }
       if (servico) resposta = marcaServico(servico, resposta);
+      if (legendaPura !== null) resposta = legendaPura;
 
       // "@123..." no texto só vira marcação de verdade se a mensagem disser quem está sendo marcado.
       const mentions = mencoesDoTexto(resposta, meta);
@@ -2077,8 +2110,94 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     return julgAbertos().some((j) => papelNoJulgamento(j, [...ids]) !== 'outro membro');
   }
 
+  // ---------- troca de pessoa esperando a próxima imagem ----------
+  // "Troca a pessoa dessa imagem pela próxima que eu mandar": a base fica guardada (30 min) até a mesma
+  // pessoa mandar uma imagem na mesma conversa; aí o bot troca e manda. No privado, "manda no grupo" e
+  // "sem dizer nada" (antes ou logo depois da troca) decidem onde e como o resultado sai.
+  const trocasPendentes = []; // { chat, jid, ids, autor, base, todos, legenda, noGrupo, semLegenda, em, resultado }
+  const PEDE_NO_GRUPO = /\b(mand|envi|post|jog|bot|coloc|solt|encaminh)\w*\b.*\bgrupo\b/i;
+  const SEM_LEGENDA = /\bsem (dizer|falar|escrever|comentar|legenda|texto|mensagem|nada)\b|\bs[oó] a (imagem|foto)\b/i;
+  const idsDe = (lista) => lista.filter(Boolean).map((i) => digitos(jidNormalizedUser(i)));
+  function esperarTroca({ chat, jid, m, autor, base, todos, legenda, noGrupo }) {
+    const ids = idsDe([m.key.participant, m.key.participantAlt, m.key.remoteJidAlt]);
+    for (let i = trocasPendentes.length - 1; i >= 0; i--) {
+      if (trocasPendentes[i].chat === chat && trocasPendentes[i].ids.some((x) => ids.includes(x))) trocasPendentes.splice(i, 1);
+    }
+    trocasPendentes.push({ chat, jid, ids, autor, base, todos, legenda, noGrupo, semLegenda: false, em: Date.now(), resultado: null });
+    log(`Troca de pessoa: esperando a próxima imagem de ${autor}${chat !== jid ? ' no privado' : ''}.`);
+  }
+  /** Manda o resultado da troca no grupo (pedido no privado). Legenda só se pediram uma. */
+  async function trocaNoGrupo(p) {
+    const legenda = p.semLegenda ? '' : p.legenda;
+    const meta = await metadadosGrupo(p.jid).catch(() => null);
+    guardarEnviada(await sock.sendMessage(p.jid, { image: p.resultado, caption: legenda, mentions: mencoesDoTexto(legenda, meta) }));
+    registrar(p.jid, 'Bot', legenda ? `[imagem] ${legenda}` : '[imagem]');
+    await enviarPrivado(p.chat, marcaServico('Troca de pessoa', 'Mandado no grupo.'));
+    log(`Troca de pessoa de ${p.autor}: mandada no grupo${legenda ? ` com a legenda "${legenda.slice(0, 60)}"` : ' sem legenda'}.`);
+  }
+  /**
+   * Mensagem de quem tem uma troca esperando: a imagem nova faz a troca; no privado, "manda no grupo" /
+   * "sem dizer nada" ajustam o envio. Devolve true se a mensagem foi tratada aqui.
+   */
+  async function tratarTrocaPendente(m, chat, idsMsg) {
+    const ids = idsDe(idsMsg);
+    for (let i = trocasPendentes.length - 1; i >= 0; i--) if (Date.now() - trocasPendentes[i].em > 30 * 60e3) trocasPendentes.splice(i, 1);
+    const p = trocasPendentes.find((x) => x.chat === chat && x.ids.some((i) => ids.includes(i)));
+    if (!p) return false;
+    const c = conteudo(m);
+    const texto = textoDa(m);
+    const privado = chat !== p.jid;
+    const ehImagem = c.imageMessage || (c.documentMessage && /^image\//.test(c.documentMessage.mimetype || ''));
+    if (privado && PEDE_NO_GRUPO.test(texto)) p.noGrupo = true;
+    if (privado && SEM_LEGENDA.test(texto)) p.semLegenda = true;
+    if (ehImagem && !p.resultado) {
+      jaRespondidas.add(m.key.id);
+      await sock.sendPresenceUpdate('composing', chat).catch(() => {});
+      try {
+        const nova = await baixar(m);
+        const r = await trocarRosto(p.base, nova, { todos: p.todos });
+        log(`Troca de pessoa para ${p.autor}: ${r.trocados} de ${r.rostos} rosto(s) trocado(s).`);
+        p.resultado = r.imagem;
+        p.em = Date.now();
+        if (p.noGrupo) {
+          trocasPendentes.splice(trocasPendentes.indexOf(p), 1);
+          await trocaNoGrupo(p);
+        } else {
+          const legenda = marcaServico('Troca de pessoa', p.legenda || 'Pronto, troquei a pessoa.');
+          guardarEnviada(await sock.sendMessage(chat, { image: r.imagem, caption: legenda }, { quoted: m }));
+          if (privado) lembrarPrivado(chat, 'Bot', legenda);
+          else registrar(chat, 'Bot', `[imagem] ${legenda}`);
+          if (!privado) trocasPendentes.splice(trocasPendentes.indexOf(p), 1); // no grupo já saiu onde devia
+        }
+      } catch (e) {
+        log(`Troca de pessoa para ${p.autor} não deu (${e.message}).`);
+        trocasPendentes.splice(trocasPendentes.indexOf(p), 1);
+        const aviso = marcaServico('Troca de pessoa', `Não consegui trocar a pessoa: ${e.message}.`);
+        if (privado) await enviarPrivado(chat, aviso);
+        else guardarEnviada(await sock.sendMessage(chat, { text: aviso }, { quoted: m }));
+      } finally {
+        await sock.sendPresenceUpdate('paused', chat).catch(() => {});
+      }
+      return true;
+    }
+    // Só texto, no privado, ajustando o envio: já trocou → manda no grupo agora; senão só confirma.
+    if (!privado || ehImagem || !(PEDE_NO_GRUPO.test(texto) || SEM_LEGENDA.test(texto))) return false;
+    jaRespondidas.add(m.key.id);
+    if (p.resultado && p.noGrupo) {
+      trocasPendentes.splice(trocasPendentes.indexOf(p), 1);
+      await trocaNoGrupo(p).catch((e) => log(`Troca de pessoa: não deu para mandar no grupo (${e.message}).`));
+    } else if (!p.resultado) {
+      await enviarPrivado(chat, marcaServico('Troca de pessoa', `Beleza: quando chegar a foto da pessoa, mando o resultado ${p.noGrupo ? 'no grupo' : 'aqui'}${p.semLegenda ? ' sem legenda' : ''}.`));
+    } else {
+      await enviarPrivado(chat, marcaServico('Troca de pessoa', 'Beleza, sem legenda. Quer que eu mande no grupo? É só falar "manda no grupo".'));
+    }
+    return true;
+  }
+
   async function responderPrivado(m) {
     const chat = m.key.remoteJid;
+    // Troca de pessoa esperando a próxima imagem desta pessoa (só existe se este bot aceitou o pedido).
+    if (await tratarTrocaPendente(m, chat, [chat, m.key.remoteJidAlt])) return;
     const { exclusivos, compartilhados } = contatosDoEditor();
     if (exclusivos.length || compartilhados.length) {
       const ids = [];
@@ -2960,6 +3079,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
         const meta = await metadadosGrupo(jid);
         // Só o Gruposudo: em qualquer outro grupo o bot não responde nem age.
         if (normalizar(meta.subject) !== normalizar(CONFIG.grupo)) continue;
+
+        // Troca de pessoa pedida no grupo, esperando a próxima imagem de quem pediu.
+        if (await tratarTrocaPendente(m, jid, [m.key.participant, m.key.participantAlt])) continue;
 
         if (CONFIG.mencao.ativo && ia && meMarcaram(m)) {
           await responderMarcacao(m, jid, meta);

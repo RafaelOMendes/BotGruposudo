@@ -184,7 +184,8 @@ const SOBRE_O_BOT = `SOBRE O BOT (pode contar quando o Rafa pedir):
   Ele devolve um JSON (texto da resposta + ações: regra, admin, enquete, agendamento, figurinha, meme etc.)
   e o Node executa as ações.
 - Outros pedaços: regras automáticas (responder, meme, apagar mensagem), memes com templates, figurinhas,
-  gerador de imagem local (ComfyUI no próprio PC), downloads de vídeo/áudio com yt-dlp + ffmpeg, PDFs,
+  gerador de imagem local (ComfyUI no próprio PC), troca de pessoa/rosto entre fotos (insightface + GFPGAN
+  em ONNX, na CPU), downloads de vídeo/áudio com yt-dlp + ffmpeg, PDFs,
   avisos de entregas lendo o calendário do Moodle e o Google Classroom (API oficial), busca nos materiais das aulas.
 - Banimento com julgamento: pedido de ban de quem não é o Rafa abre um julgamento (5 min para o julgado se
   defender no grupo ou no privado, sozinho ou com um defensor); no fim o Claude (Sonnet) dá o veredito e o bot
@@ -452,6 +453,17 @@ const SCHEMA_MENCAO = {
       required: ['fazer', 'prompt', 'formato'],
       additionalProperties: false,
     },
+    trocar_pessoa: {
+      type: 'object',
+      description: 'trocar a pessoa (o rosto) de uma imagem pela pessoa de outra imagem, sem mexer no resto (fazer=false se não pediram)',
+      properties: {
+        fazer: { type: 'boolean' },
+        todos: { type: 'boolean', description: 'true = trocar TODOS os rostos da imagem base pela pessoa nova; false = só a pessoa principal (o maior rosto)' },
+        legenda: { type: 'string', description: 'legenda da imagem pronta, só se pediram uma; senão ""' },
+      },
+      required: ['fazer', 'todos', 'legenda'],
+      additionalProperties: false,
+    },
     figurinha: {
       type: 'object',
       description: 'figurinha para o bot montar e mandar (fazer=false se não pediram figurinha)',
@@ -506,7 +518,7 @@ const SCHEMA_MENCAO = {
   required: [
     'acao', 'texto', 'regra_descricao', 'regra_remetente', 'regra_tipo_mensagem', 'regra_texto_modo',
     'regra_texto_valor', 'regra_acao_tipo', 'regra_acao_conteudo', 'regra_so_figurinha_citada', 'regra_apagar_id', 'regra_modelo', 'anexos',
-    'mandar_no_grupo', 'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'admin', 'enquete', 'agendadas',
+    'mandar_no_grupo', 'precisa_modelo_maior', 'figurinha', 'imagem_gerada', 'documento', 'figurinha_para_imagem', 'trocar_pessoa', 'admin', 'enquete', 'agendadas',
     'cancelar_agendadas', 'implementar', 'contestacao', 'julgamento', 'cancelar_julgamento',
   ],
   additionalProperties: false,
@@ -570,6 +582,16 @@ FIGURINHA → IMAGEM: se pedirem para transformar/converter a figurinha em image
   (ou como GIF, se ela for animada). Você CONSEGUE fazer isso: nunca diga que só faz o contrário. O
   "texto" vira a legenda curta do serviço. Senão figurinha_para_imagem = false.
 GERAR IMAGEM: {{GERAR}}
+TROCAR PESSOA: se pedirem para trocar/substituir a pessoa (ou o rosto) de uma imagem pela pessoa de outra
+  ("troca a pessoa dessa imagem por essa", "coloca a cara do Nicolas nessa foto", "troca pela próxima imagem
+  que eu mandar"), use trocar_pessoa.fazer = true. O bot faz DE VERDADE, no PC (troca de rosto com IA local):
+  só o rosto muda; cenário, roupa, texto e legenda da imagem ficam iguais. A imagem BASE (a que tem a pessoa a
+  ser trocada) é a imagem respondida/citada (ou a do fio); a imagem NOVA (a pessoa que entra) é a imagem
+  mandada junto com o pedido. Se só veio a base e a pessoa vai mandar a outra depois ("a próxima que eu
+  mandar"), o bot guarda a base e troca sozinho quando chegar a próxima imagem dela: no "texto", só peça a
+  foto, curto ("Beleza, manda a foto da pessoa"). todos = true só se pedirem para trocar todo mundo da foto.
+  legenda = "" salvo se pedirem uma. Não use imagem_gerada nem figurinha para isso, e nunca diga que não
+  consegue editar a foto. Senão fazer = false, todos = false, legenda = "".
 
 ADMIN DO GRUPO: você é ADMIN do grupo. Se te pedirem qualquer função de admin, FAÇA, sem pedir
 confirmação e sem se recusar (preencha "admin"; senão admin.acao = "nenhuma", pessoas [], texto "", tempo ""):
