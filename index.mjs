@@ -494,7 +494,12 @@ if (local.entregas?.ativo && ia) {
 }
 
 // ---------- jogos de hoje (temporário, 02/12/2026) ----------
-let jidDoGruposudo = null; // preenchido ao conectar (listar os grupos a cada aviso estoura o limite do WhatsApp)
+// O Gruposudo fica salvo em disco (id e membros): listar os grupos a cada aviso/reinício estoura o limite do
+// WhatsApp, e sem o id o bot ficaria surdo.
+const ARQ_GRUPO = path.join(DIR, '.gruposudo.json');
+let grupoSalvo = {};
+try { grupoSalvo = JSON.parse(fs.readFileSync(ARQ_GRUPO, 'utf8')); } catch { /* primeira vez */ }
+let jidDoGruposudo = grupoSalvo.jid || null;
 acompanharJogos({
   arquivo: path.join(DIR, '.jogos-hoje.json'),
   log,
@@ -566,22 +571,29 @@ async function iniciar() {
   // ---------- só o Gruposudo ----------
   // O WhatsApp é de uma pessoa: o bot só ESCUTA o Gruposudo e o privado de quem está nele. Qualquer outro
   // grupo ou contato é descartado na entrada (nem guarda, nem registra, nem loga o conteúdo).
-  const gruposudo = { jid: null, membros: new Set() }; // membros = dígitos de todo id (LID e número)
+  const gruposudo = { jid: jidDoGruposudo, membros: new Set(grupoSalvo.membros || []), conferido: false }; // membros = dígitos de todo id (LID e número)
   async function atualizarGruposudo() {
-    const grupos = await sock.groupFetchAllParticipating().catch(() => null);
-    if (!grupos) {
-      // Limite do WhatsApp logo ao conectar: sem isto o bot ficaria surdo. Tenta de novo em 30 s.
-      if (!gruposudo.jid && !gruposudo.retentar) {
-        log('Gruposudo: o WhatsApp não listou os grupos agora; tento de novo em 30 s.');
+    // Já sabe qual é: pergunta só por ele. Lista todos apenas se não souber (ou se mudou de nome).
+    let g = gruposudo.jid ? await sock.groupMetadata(gruposudo.jid).catch(() => null) : null;
+    let limitado = !!gruposudo.jid && !g;
+    if (!limitado && (!g || normalizar(g.subject) !== normalizar(CONFIG.grupo))) {
+      const grupos = await sock.groupFetchAllParticipating().catch(() => null);
+      limitado = !grupos;
+      g = Object.values(grupos || {}).find((x) => normalizar(x.subject) === normalizar(CONFIG.grupo));
+    }
+    if (limitado) {
+      // Limite do WhatsApp: segue com o que está salvo e tenta de novo daqui a pouco.
+      if (!gruposudo.retentar) {
+        log('Gruposudo: o WhatsApp não mandou os dados do grupo agora; tento de novo em 2 min.');
         gruposudo.retentar = setTimeout(() => {
           gruposudo.retentar = null;
           if (sock === sockAtual) atualizarGruposudo().catch(() => {});
-        }, 30_000);
+        }, 120_000);
       }
       return;
     }
-    const g = Object.values(grupos).find((x) => normalizar(x.subject) === normalizar(CONFIG.grupo));
     if (!g) { log(`Grupo "${CONFIG.grupo}" não encontrado: o bot fica surdo até achar.`); return; }
+    groupCache.set(g.id, g);
     const membros = new Set();
     for (const p of g.participants || []) {
       for (const i of [p.id, p.lid, p.phoneNumber].filter(Boolean)) membros.add(digitos(jidNormalizedUser(i)));
@@ -591,10 +603,13 @@ async function iniciar() {
       if (lid && !pn) { const x = await mapa?.getPNForLID?.(lid).catch(() => null); if (x) membros.add(digitos(jidNormalizedUser(x))); }
       if (pn && !lid) { const x = await mapa?.getLIDForPN?.(pn).catch(() => null); if (x) membros.add(digitos(jidNormalizedUser(x))); }
     }
-    const novo = gruposudo.jid !== g.id;
+    const novo = !gruposudo.conferido || gruposudo.jid !== g.id;
+    gruposudo.conferido = true;
     gruposudo.jid = g.id;
     jidDoGruposudo = g.id;
     gruposudo.membros = membros;
+    grupoSalvo = { jid: g.id, membros: [...membros] };
+    fs.writeFileSync(ARQ_GRUPO, JSON.stringify(grupoSalvo));
     if (novo) {
       // Limpa o que ficou guardado de outros grupos/contatos antes desta regra.
       let fora = 0;
@@ -620,10 +635,9 @@ async function iniciar() {
   // Os nomes dos contatos vêm pelo número de telefone, mas no grupo cada pessoa aparece pelo LID:
   // liga os dois pela lista de participantes (e pelo mapa LID↔número do WhatsApp).
   async function ligarNomesDosGrupos() {
-    const grupos = await sock.groupFetchAllParticipating().catch(() => ({}));
+    const meta0 = gruposudo.jid ? await metadadosGrupo(gruposudo.jid).catch(() => null) : null;
     let ligados = 0;
-    for (const meta of Object.values(grupos)) {
-      if (!ehGruposudo(meta.id)) continue;
+    for (const meta of meta0 ? [meta0] : []) {
       for (const p of meta.participants || []) {
         const ids = [p.id, p.phoneNumber, p.lid].filter(Boolean);
         if (!ids.some((i) => i.endsWith('@s.whatsapp.net'))) {
