@@ -844,7 +844,7 @@ async function iniciar() {
   const banidosInter = new Map(); // autor -> hora do último ban (o resto da mesma rajada não bane de novo)
   let filaInter = Promise.resolve(); // uma de cada vez, sem segurar as respostas do bot
   function vigiarInter(m, jid, meta) {
-    if (local.vigiaInter === false || !ia || m.key.fromMe || ehDono(m, meta)) return;
+    if (local.vigiaInter === false || !ia || m.key.fromMe) return; // vale para todos, até o Rafa (ele pediu)
     const c = conteudo(m);
     const midia = c.stickerMessage || c.imageMessage;
     const texto = textoDa(m).trim();
@@ -869,10 +869,15 @@ async function iniciar() {
       if (zoou || assunto) log(`Inter: ${autor}: "${texto.slice(0, 60) || '[figurinha/imagem]'}" → ${zoou ? 'PEJORATIVO' : 'ok'} (${v.motivo})`);
     }
     if (!zoou) return;
+    const eraAdmin = !!((await sock.groupMetadata(jid)).participants || [])
+      .find((p) => [p.id, p.lid, p.phoneNumber].filter(Boolean).some((i) => jidNormalizedUser(i) === autorId))?.admin;
     await executarAdmin({ acao: 'remover', pessoas: [digitos(autorId)] }, {
       jid, ctx: null, imagens: [], outrosMarcados: [], pedidoPor: 'regra do Inter', minutosBan: BAN_INTER_MIN,
     });
     banidosInter.set(autorId, Date.now());
+    // Quem é removido perde o cargo: se era admin, volta admin (ver encerrarBanimento).
+    const ban = banAtivo(jid, digitos(autorId));
+    if (ban && eraAdmin) { ban.eraAdmin = true; salvarBans(); }
     guardarEnviada(await sock.sendMessage(jid, { text: `🟥 ${autor} zoou o Inter: ${BAN_INTER_MIN} min fora.` }, { quoted: m }));
   }
 
@@ -1636,12 +1641,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     for (const id of ids) {
       const g = mensagensGuardadas.get(id);
       if (!g || !ehGruposudo(g.key.remoteJid)) { log(`Perdidas: não achei a mensagem ${id}.`); continue; }
-      const m = { ...g, pushName: g.nome || nomeDaPessoa(g.key.participant) };
+      const m = { ...g, pushName: g.nome || nomeDaPessoa(g.key.participant), messageTimestamp: g.em };
       const jid = g.key.remoteJid;
-      log(`Perdidas: respondendo ${m.pushName}: "${textoDa(m).slice(0, 60)}"`);
+      log(`Perdidas: vendo ${m.pushName}: "${textoDa(m).slice(0, 60)}"`);
       try {
         if (CONFIG.gatilho.test(textoDa(m).trim())) await responderInterrogacao(m, jid);
-        else await responderMarcacao(m, jid, await metadadosGrupo(jid));
+        else if (meMarcaram(m)) await responderMarcacao(m, jid, await metadadosGrupo(jid));
+        vigiarInter(m, jid, await metadadosGrupo(jid));
       } catch (e) { log(`Perdidas: erro (${e.message}).`); }
       await new Promise((ok) => setTimeout(ok, 12_000)); // espaçado, para não virar rajada
     }
@@ -1780,6 +1786,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       const volta = pendentes(jid).find((a) => a.id === b.agendaId);
       if (cancelarVolta && volta && !volta.admin?.mandar_historico && (volta.admin?.pessoas || []).length <= 1) cancelarAgendada(volta.id);
       log(`Banimento ${b.id} de ${b.nome} encerrado (${como}).`);
+      if (b.eraAdmin && como === 'voltou') {
+        setTimeout(() => executarAdmin({ acao: 'promover_admin', pessoas: [b.fone] }, { jid, ctx: null, imagens: [], outrosMarcados: [] })
+          .then(() => log(`Banimento ${b.id}: ${b.nome} voltou a ser admin.`))
+          .catch((e) => log(`Banimento ${b.id}: não deu para devolver o admin de ${b.nome} (${e.message}).`)), 5_000);
+      }
       mudou = true;
     }
     if (mudou) salvarBans();
