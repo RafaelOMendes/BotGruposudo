@@ -494,10 +494,10 @@ if (local.entregas?.ativo && ia) {
 }
 
 // ---------- jogos de hoje (temporário, 02/12/2026) ----------
-// O Gruposudo fica salvo em disco (id e membros): listar os grupos a cada aviso/reinício estoura o limite do
-// WhatsApp, e sem o id o bot ficaria surdo.
 // Ids de mensagens que chegaram com o bot fora do ar, para responder uma vez quando ele ligar.
 const ARQ_PERDIDAS = path.join(DIR, '.responder-ao-ligar.json');
+// O Gruposudo fica salvo em disco (id e membros): listar os grupos a cada aviso/reinício estoura o limite do
+// WhatsApp, e sem o id o bot ficaria surdo.
 const ARQ_GRUPO = path.join(DIR, '.gruposudo.json');
 let grupoSalvo = {};
 try { grupoSalvo = JSON.parse(fs.readFileSync(ARQ_GRUPO, 'utf8')); } catch { /* primeira vez */ }
