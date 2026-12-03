@@ -496,6 +496,8 @@ if (local.entregas?.ativo && ia) {
 // ---------- jogos de hoje (temporário, 02/12/2026) ----------
 // O Gruposudo fica salvo em disco (id e membros): listar os grupos a cada aviso/reinício estoura o limite do
 // WhatsApp, e sem o id o bot ficaria surdo.
+// Ids de mensagens que chegaram com o bot fora do ar, para responder uma vez quando ele ligar.
+const ARQ_PERDIDAS = path.join(DIR, '.responder-ao-ligar.json');
 const ARQ_GRUPO = path.join(DIR, '.gruposudo.json');
 let grupoSalvo = {};
 try { grupoSalvo = JSON.parse(fs.readFileSync(ARQ_GRUPO, 'utf8')); } catch { /* primeira vez */ }
@@ -735,6 +737,7 @@ async function iniciar() {
       // depois do histórico chegar: liga os nomes (por número) aos participantes (por LID)
       setTimeout(() => ligarNomesDosGrupos().catch((e) => log('Nomes: erro', e.message)), 30_000);
       setTimeout(() => retomarPrivados(), 10_000); // antes de refazer o pedido do dono (para não repetir envio)
+      setTimeout(() => responderPerdidas().catch((e) => log('Perdidas: erro', e.message)), 20_000);
       setTimeout(() => retomarPedidoDoDono().catch((e) => log('Implementar: erro ao refazer', e.message)), 15_000);
       // Banidos que ainda não foram avisados no privado (ex: removidos antes desta função existir).
       setTimeout(() => { for (const b of banimentos) if (b.ativo && Date.now() < voltaDoBan(b)) avisarBanido(b); }, 20_000);
@@ -1587,6 +1590,24 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
   }
 
   // Ao ligar: se reiniciou por causa de uma implementação, refaz o pedido do dono (agora com a função nova).
+  async function responderPerdidas() {
+    let ids;
+    try { ids = JSON.parse(fs.readFileSync(ARQ_PERDIDAS, 'utf8')); } catch { return; }
+    fs.rmSync(ARQ_PERDIDAS, { force: true }); // antes de responder: não repete se reiniciar no meio
+    for (const id of ids) {
+      const g = mensagensGuardadas.get(id);
+      if (!g || !ehGruposudo(g.key.remoteJid)) { log(`Perdidas: não achei a mensagem ${id}.`); continue; }
+      const m = { ...g, pushName: g.nome || nomeDaPessoa(g.key.participant) };
+      const jid = g.key.remoteJid;
+      log(`Perdidas: respondendo ${m.pushName}: "${textoDa(m).slice(0, 60)}"`);
+      try {
+        if (CONFIG.gatilho.test(textoDa(m).trim())) await responderInterrogacao(m, jid);
+        else await responderMarcacao(m, jid, await metadadosGrupo(jid));
+      } catch (e) { log(`Perdidas: erro (${e.message}).`); }
+      await new Promise((ok) => setTimeout(ok, 12_000)); // espaçado, para não virar rajada
+    }
+  }
+
   async function retomarPedidoDoDono() {
     let p;
     try { p = JSON.parse(fs.readFileSync(ARQ_PENDENTE, 'utf8')); } catch { return; }
