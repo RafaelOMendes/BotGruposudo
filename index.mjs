@@ -31,7 +31,7 @@ import makeWASocket, {
   jidNormalizedUser,
   useMultiFileAuthState,
 } from 'baileys';
-import { acharArea, agoraBrasil, avaliarEntregas, avaliarNonsense, configurarModelos, falaramComOBot, implementarNoCodigo, iniciarIA, interpretarMencao, memeDeRegra, responderNoPrivado, respostaDeRegra } from './ia.mjs';
+import { acharArea, agoraBrasil, avaliarEntregas, avaliarNonsense, configurarModelos, falaramComOBot, implementarNoCodigo, zoouOInter, iniciarIA, interpretarMencao, memeDeRegra, responderNoPrivado, respostaDeRegra } from './ia.mjs';
 import { acompanharJogos } from './jogos.mjs';
 import { iniciarAvisos, listaParaPergunta, PERGUNTA_ENTREGA } from './entregas.mjs';
 import { vigiarLogin, manterMateriais, indiceMateriais, idsDeLinkClassroom, PASTA_MATERIAIS, PERGUNTA_AULA } from './classroom.mjs';
@@ -836,6 +836,45 @@ async function iniciar() {
   const ultimaMencao = new Map(); // autor -> timestamp
   // "@<número do bot>" dentro de mensagens citadas vira "@bot (você)", para o Claude saber que é ele.
   const semMeuArroba = (t) => meusIds().reduce((s, id) => s.split('@' + digitos(id)).join('@bot (você)'), t || '');
+
+  // ---------- zoou o Inter → 5 min fora (pedido do Rafa; desliga com "vigiaInter": false no config.json) ----------
+  const BAN_INTER_MIN = 5;
+  const FALA_DO_INTER = /\binter\b|internacional|colorad|\bsaci\b|beira.?rio|serie b\b|\bserieb\b|segundona|segunda divisao|rebaix|\bz-?4\b/;
+  const figurinhasVistas = new Map(); // sha da figurinha/imagem -> zoa o Inter?
+  const banidosInter = new Map(); // autor -> hora do último ban (o resto da mesma rajada não bane de novo)
+  let filaInter = Promise.resolve(); // uma de cada vez, sem segurar as respostas do bot
+  function vigiarInter(m, jid, meta) {
+    if (local.vigiaInter === false || !ia || m.key.fromMe || ehDono(m, meta)) return;
+    const c = conteudo(m);
+    const midia = c.stickerMessage || c.imageMessage;
+    const texto = textoDa(m).trim();
+    const citada = contextoDa(c)?.quotedMessage ? resumo(contextoDa(c).quotedMessage) : '';
+    const hist = historicoPara(jid, '', m.key.id).hist.slice(-8);
+    // Texto só vai para a IA se ele, a mensagem respondida ou a conversa recente falam do Inter/rebaixamento.
+    const assunto = FALA_DO_INTER.test(normalizar(`${texto} ${citada} ${hist.join(' ')}`));
+    if (!midia && !(texto && assunto)) return;
+    filaInter = filaInter.then(() => julgarInter({ m, jid, meta, midia, texto, citada, hist, assunto }))
+      .catch((e) => log(`Inter: não deu para verificar/banir (${e.message}).`));
+  }
+  async function julgarInter({ m, jid, meta, midia, texto, citada, hist, assunto }) {
+    const autorId = jidNormalizedUser(m.key.participant || '');
+    if (Number(m.messageTimestamp || 0) * 1000 <= (banidosInter.get(autorId) || 0)) return;
+    const autor = m.pushName || nomeDaPessoa(autorId) || digitos(autorId);
+    const sha = midia?.fileSha256 && !texto && !assunto ? Buffer.from(midia.fileSha256).toString('hex') : null;
+    let zoou = sha ? figurinhasVistas.get(sha) : undefined;
+    if (zoou === undefined) {
+      const v = await zoouOInter({ autor, texto, citada, historico: hist, imagem: midia ? await baixar(m) : null });
+      zoou = v.pejorativo;
+      if (sha) figurinhasVistas.set(sha, zoou);
+      if (zoou || assunto) log(`Inter: ${autor}: "${texto.slice(0, 60) || '[figurinha/imagem]'}" → ${zoou ? 'PEJORATIVO' : 'ok'} (${v.motivo})`);
+    }
+    if (!zoou) return;
+    await executarAdmin({ acao: 'remover', pessoas: [digitos(autorId)] }, {
+      jid, ctx: null, imagens: [], outrosMarcados: [], pedidoPor: 'regra do Inter', minutosBan: BAN_INTER_MIN,
+    });
+    banidosInter.set(autorId, Date.now());
+    guardarEnviada(await sock.sendMessage(jid, { text: `🟥 ${autor} zoou o Inter: ${BAN_INTER_MIN} min fora.` }, { quoted: m }));
+  }
 
   // ---------- falaram com o bot sem marcar ("bot o que tem hoje?", continuação da conversa) ----------
   const ultimaRespostaBot = new Map(); // grupo -> { autorId, em, n } (quem o bot respondeu por último)
@@ -1746,14 +1785,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     if (mudou) salvarBans();
   }
   /** O bot removeu alguém: guarda o banimento e garante a volta em até 30 min. Devolve o aviso para o grupo (ou ''). */
-  async function registrarBanimento(jid, j, p, meta, pedidoPor) {
+  async function registrarBanimento(jid, j, p, meta, pedidoPor, minutos = BAN_MAX_MIN) {
     const ids = [...new Set([j, p?.id, p?.lid, p?.phoneNumber].filter(Boolean).map((i) => digitos(jidNormalizedUser(i))))];
     const fone = p?.phoneNumber ? digitos(jidNormalizedUser(p.phoneNumber)) : await telefoneDe(digitos(jidNormalizedUser(j)), meta);
     if (!ids.includes(fone)) ids.push(fone);
     encerrarBanimento(jid, ids, 'removido de novo');
     const nome = nomeDaPessoa(j, p?.id, p?.lid, p?.phoneNumber) || `+${fone}`;
     const agora = Date.now();
-    const limite = agora + BAN_MAX_MIN * 60e3;
+    const limite = agora + minutos * 60e3;
     const ban = { id: crypto.randomBytes(3).toString('hex'), jid, fone, ids, nome, pedidoPor: pedidoPor || 'alguém', em: agora, volta: limite, agendaId: null, ativo: true, contestacoes: [] };
     // Volta já agendada (ex: "remove daqui a 5 min e volta em 10"): usa ela, cortando em 30 min.
     let volta = null;
@@ -1765,15 +1804,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
       if (volta.quando > limite) {
         volta.quando = limite;
         salvarAgenda();
-        aviso = `Limite é ${BAN_MAX_MIN} min, então ${nome} volta às ${horaBR(limite)}.`;
+        aviso = `Limite é ${minutos} min, então ${nome} volta às ${horaBR(limite)}.`;
       }
       Object.assign(ban, { agendaId: volta.id, volta: volta.quando });
     } else {
       ban.agendaId = agendar({
-        jid, quando: limite, mensagem: '', pedidoPor: `limite de ${BAN_MAX_MIN} min`, descricao: `adiciono ${nome}`,
+        jid, quando: limite, mensagem: '', pedidoPor: `limite de ${minutos} min`, descricao: `adiciono ${nome}`,
         admin: { acao: 'adicionar', pessoas: [fone], texto: '', tempo: '', mandar_historico: false, historico_completo: false, historico_desde: agora },
       });
-      aviso = `⏰ ${nome} volta às ${horaBR(limite)} (máximo ${BAN_MAX_MIN} min fora).`;
+      aviso = `⏰ ${nome} volta às ${horaBR(limite)} (máximo ${minutos} min fora).`;
     }
     banimentos.push(ban);
     salvarBans();
@@ -2426,7 +2465,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
    * Executa a função de admin que o Claude pediu. Devolve { ok, detalhe }; lança erro com a explicação
    * se não deu (o bot não é admin, pessoa não achada...).
    */
-  async function executarAdmin(a, { jid, ctx, imagens, outrosMarcados, pedidoPor = '' }) {
+  async function executarAdmin(a, { jid, ctx, imagens, outrosMarcados, pedidoPor = '', minutosBan }) {
     if (a.acao === 'apagar_repetidos_do_bot') return apagarRepetidosDoBot(jid); // as do bot: não precisa ser admin
     // Histórico automático para quem volta: só manda PDF no privado, não precisa ser admin.
     if (a.acao === 'historico_na_volta_ligar') {
@@ -2492,7 +2531,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
         for (const j of deram) {
           const p = participante(digitos(jidNormalizedUser(j)));
           marcarSaida(jid, [j, p?.lid, p?.phoneNumber, p?.id]);
-          try { avisos.push(await registrarBanimento(jid, j, p, meta, pedidoPor)); } catch (e) { log(`Banimento: não deu para registrar ${j} (${e.message}).`); }
+          try { avisos.push(await registrarBanimento(jid, j, p, meta, pedidoPor, minutosBan)); } catch (e) { log(`Banimento: não deu para registrar ${j} (${e.message}).`); }
         }
       }
       if (a.acao === 'adicionar') for (const j of deram) marcarVolta(jid, [j]);
@@ -3032,6 +3071,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
         // Troca de pessoa pedida no grupo, esperando a próxima imagem de quem pediu.
         if (await tratarTrocaPendente(m, jid, [m.key.participant, m.key.participantAlt])) continue;
 
+        vigiarInter(m, jid, meta); // em segundo plano
         if (CONFIG.mencao.ativo && ia && meMarcaram(m)) {
           await responderMarcacao(m, jid, meta);
           continue;
@@ -3112,6 +3152,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
     if (edicoesVistas.has(chave)) return; // a mesma edição pelo outro caminho
     edicoesVistas.add(chave);
     if (edicoesVistas.size > 300) edicoesVistas.delete(edicoesVistas.values().next().value);
+    vigiarInter(m, jid, await metadadosGrupo(jid)); // editou para zoar também conta
     const marcou = meMarcaram(m);
     log(`Edição de ${nome} (${origem}): "${texto.slice(0, 80)}" → ${marcou ? 'marca o bot' : 'não marca o bot'}`);
     if (!marcou) return;
