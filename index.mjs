@@ -743,7 +743,9 @@ async function iniciar() {
       conectado = false;
       const codigo = lastDisconnect?.error?.output?.statusCode;
       if (codigo === DisconnectReason.loggedOut) {
-        log('Sessão desconectada pelo celular. Apague a pasta .baileys_auth e rode de novo para escanear o QR.');
+        // O motivo que o WhatsApp mandou (ex: device_removed), para saber por que a sessão caiu.
+        const erro = lastDisconnect.error;
+        log(`Sessão desconectada pelo WhatsApp (${erro.message}; ${JSON.stringify(erro.data ?? null).slice(0, 300)}). Precisa conectar o aparelho de novo (apague .baileys_auth).`);
         process.exit(3);
       }
       log(`Conexão caiu (código ${codigo}); reconectando...`);
