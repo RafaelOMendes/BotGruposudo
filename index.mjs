@@ -494,15 +494,13 @@ if (local.entregas?.ativo && ia) {
 }
 
 // ---------- jogos de hoje (temporário, 02/12/2026) ----------
+let jidDoGruposudo = null; // preenchido ao conectar (listar os grupos a cada aviso estoura o limite do WhatsApp)
 acompanharJogos({
   arquivo: path.join(DIR, '.jogos-hoje.json'),
   log,
   enviar: async (texto) => {
-    if (!sockAtual || !conectado) return false;
-    const grupos = await sockAtual.groupFetchAllParticipating();
-    const grupo = Object.values(grupos).find((g) => normalizar(g.subject) === normalizar(CONFIG.grupo));
-    if (!grupo) return false;
-    guardarEnviada(await sockAtual.sendMessage(grupo.id, { text: texto }));
+    if (!sockAtual || !conectado || !jidDoGruposudo) return false;
+    guardarEnviada(await sockAtual.sendMessage(jidDoGruposudo, { text: texto }));
     return true;
   },
 });
@@ -571,7 +569,17 @@ async function iniciar() {
   const gruposudo = { jid: null, membros: new Set() }; // membros = dígitos de todo id (LID e número)
   async function atualizarGruposudo() {
     const grupos = await sock.groupFetchAllParticipating().catch(() => null);
-    if (!grupos) return;
+    if (!grupos) {
+      // Limite do WhatsApp logo ao conectar: sem isto o bot ficaria surdo. Tenta de novo em 30 s.
+      if (!gruposudo.jid && !gruposudo.retentar) {
+        log('Gruposudo: o WhatsApp não listou os grupos agora; tento de novo em 30 s.');
+        gruposudo.retentar = setTimeout(() => {
+          gruposudo.retentar = null;
+          if (sock === sockAtual) atualizarGruposudo().catch(() => {});
+        }, 30_000);
+      }
+      return;
+    }
     const g = Object.values(grupos).find((x) => normalizar(x.subject) === normalizar(CONFIG.grupo));
     if (!g) { log(`Grupo "${CONFIG.grupo}" não encontrado: o bot fica surdo até achar.`); return; }
     const membros = new Set();
@@ -585,6 +593,7 @@ async function iniciar() {
     }
     const novo = gruposudo.jid !== g.id;
     gruposudo.jid = g.id;
+    jidDoGruposudo = g.id;
     gruposudo.membros = membros;
     if (novo) {
       // Limpa o que ficou guardado de outros grupos/contatos antes desta regra.
