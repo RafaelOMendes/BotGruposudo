@@ -32,6 +32,7 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from 'baileys';
 import { acharArea, agoraBrasil, avaliarEntregas, avaliarNonsense, configurarModelos, falaramComOBot, implementarNoCodigo, iniciarIA, interpretarMencao, memeDeRegra, responderNoPrivado, respostaDeRegra } from './ia.mjs';
+import { acompanharJogos } from './jogos.mjs';
 import { iniciarAvisos, listaParaPergunta, PERGUNTA_ENTREGA } from './entregas.mjs';
 import { vigiarLogin, manterMateriais, indiceMateriais, idsDeLinkClassroom, PASTA_MATERIAIS, PERGUNTA_AULA } from './classroom.mjs';
 import { contornar } from './contorno.mjs';
@@ -491,6 +492,20 @@ if (local.entregas?.ativo && ia) {
     sincronizarMateriais = manterMateriais(local.entregas.classroom, { log });
   }
 }
+
+// ---------- jogos de hoje (temporário, 02/12/2026) ----------
+acompanharJogos({
+  arquivo: path.join(DIR, '.jogos-hoje.json'),
+  log,
+  enviar: async (texto) => {
+    if (!sockAtual || !conectado) return false;
+    const grupos = await sockAtual.groupFetchAllParticipating();
+    const grupo = Object.values(grupos).find((g) => normalizar(g.subject) === normalizar(CONFIG.grupo));
+    if (!grupo) return false;
+    guardarEnviada(await sockAtual.sendMessage(grupo.id, { text: texto }));
+    return true;
+  },
+});
 
 // ---------- conexão ----------
 async function iniciar() {
