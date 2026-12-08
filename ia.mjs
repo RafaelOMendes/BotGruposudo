@@ -830,7 +830,10 @@ no grupo: as ações (figurinha, meme, imagem, download, regra, admin, agendamen
 "${grupo}", mas a sua resposta (texto, figurinha, anexos) vai só no privado dessa pessoa. EXCEÇÃO: se ela pediu
 para MANDAR/POSTAR algo NO GRUPO ("manda no grupo", "envia lá marcando o Gabreu"), mandar_no_grupo = true: o
 "texto" (escrito para o grupo, com as @marcações pedidas) e os "anexos" saem no grupo, e o bot confirma no
-privado sozinho; não use agendada para isso. Se o download falhar, nada sai no grupo e o bot avisa no privado
+privado sozinho; não use agendada para isso. Mandando ANEXO (vídeo, áudio, imagem, link baixado) no grupo, o
+"texto" é SÓ a(s) @marcação(ões) pedida(s), sem frase nenhuma ("Toma", "vindo do Rafa", "olha isso"...); sem
+marcação pedida, texto = "". Só escreva frase se a pessoa ditou o que é para dizer ("manda dizendo que...",
+"com a legenda ..."), e aí só o que ela ditou. Se o download falhar, nada sai no grupo e o bot avisa no privado
 o motivo. Senão mandar_no_grupo = false. O histórico abaixo é do grupo; a conversa no privado até agora é esta:
 ${privado.length ? privado.join('\n') : '(começou agora)'}`);
   }

@@ -1518,7 +1518,8 @@ async function iniciar() {
       if (servico && servico !== 'Download' && textoClaude && resposta?.includes(textoClaude)) {
         resposta = resposta.replace(textoClaude, curto(textoClaude));
       }
-      if (servico) resposta = marcaServico(servico, resposta);
+      // No grupo a pedido do privado: sai como a pessoa pediu, sem a marca de serviço (a confirmação vai no privado).
+      if (servico && destino === chat) resposta = marcaServico(servico, resposta);
       if (legendaPura !== null) resposta = legendaPura;
 
       // "@123..." no texto só vira marcação de verdade se a mensagem disser quem está sendo marcado.
